@@ -234,5 +234,5 @@ jobs:
             exit 1
           fi
           gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
-            --json tagName,title,isDraft,isPrerelease,url,assets \
-            --jq '{tagName, title, isDraft, isPrerelease, url, assets: [.assets[].name]}'
+            --json tagName,name,isDraft,isPrerelease,url,assets \
+            --jq '{tagName, name, isDraft, isPrerelease, url, assets: [.assets[].name]}'
