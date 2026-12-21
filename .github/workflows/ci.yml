@@ -1,0 +1,104 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Tests (Windows, Python ${{ matrix.python-version }})
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements-dev.txt
+
+      - name: Validate Python syntax
+        run: python -m compileall -q local_ai_studio tools tests scripts run.py
+
+      - name: Check UI icon references
+        run: python tools/check_icons.py
+
+      - name: Create CI output directory
+        run: New-Item -ItemType Directory -Force -Path build/ci | Out-Null
+
+      - name: Run test suite
+        run: python -m pytest -q --junitxml=build/ci/pytest.xml
+
+      - name: Validate imports and entry points
+        shell: pwsh
+        run: |
+          python -c "import local_ai_studio, local_ai_studio.app, local_ai_studio.backends.llama_cpp, local_ai_studio.services.server, local_ai_studio.ui.main_window; print('imports ok', local_ai_studio.VERSION)"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m local_ai_studio --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python run.py --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Validate source version metadata
+        run: python scripts/build/validate_version.py
+
+      - name: Upload test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-pytest-py${{ matrix.python-version }}
+          path: build/ci/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  packaging-config:
+    name: Packaging configuration
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate version metadata
+        run: python scripts/build/validate_version.py
+
+      - name: Validate packaging configuration
+        run: python scripts/build/validate_packaging.py
+
+  build-smoke:
+    name: Windows portable build smoke test
+    needs: [test, packaging-config]
+    uses: ./.github/workflows/build.yml
+    with:
+      version: ""
+      variants: portable
+      run_tests: false
+      run_smoke: true
+      retention_days: 7

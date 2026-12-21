@@ -1,0 +1,48 @@
+# Normalise line endings in the repository. Working-tree files keep LF so the
+# PowerShell build script, Python sources and docs are consistent everywhere.
+* text=auto eol=lf
+
+*.py    text eol=lf
+*.pyw   text eol=lf
+*.md    text eol=lf
+*.txt   text eol=lf
+*.toml  text eol=lf
+*.json  text eol=lf
+*.yml   text eol=lf
+*.yaml  text eol=lf
+*.ps1   text eol=lf
+*.spec  text eol=lf
+*.ini   text eol=lf
+*.cfg   text eol=lf
+
+# Windows batch scripts should keep CRLF.
+*.bat   text eol=crlf
+*.cmd   text eol=crlf
+
+# Binary assets - never normalised or diffed as text.
+*.png   binary
+*.jpg   binary
+*.jpeg  binary
+*.gif   binary
+*.webp  binary
+*.ico   binary
+*.bmp   binary
+*.woff  binary
+*.woff2 binary
+*.ttf   binary
+*.otf   binary
+*.pdf   binary
+
+# Model weights, databases, executables and archives.
+*.gguf       binary
+*.ggml       binary
+*.safetensors binary
+*.db         binary
+*.sqlite     binary
+*.exe        binary
+*.dll        binary
+*.pyd        binary
+*.pyc        binary
+*.zip        binary
+*.7z         binary
+*.tar.gz     binary

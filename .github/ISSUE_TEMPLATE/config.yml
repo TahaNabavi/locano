@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions and support
+    url: https://github.com/TahaNabavi/locano/blob/main/SUPPORT.md
+    about: Read the troubleshooting checklist, known limitations and support guide before opening an issue.
+  - name: Report a security vulnerability privately
+    url: https://github.com/TahaNabavi/locano/security/advisories/new
+    about: Do not open a public issue for security vulnerabilities. Report them privately through GitHub Security Advisories.
+  - name: Contributing guide
+    url: https://github.com/TahaNabavi/locano/blob/main/CONTRIBUTING.md
+    about: Development setup, coding conventions, commit style and pull-request requirements.

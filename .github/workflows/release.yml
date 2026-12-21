@@ -1,0 +1,238 @@
+name: Release
+
+# Publishing rules:
+#   * pushing a vMAJOR.MINOR.PATCH tag builds and publishes a GitHub Release
+#   * manual runs build the tag and only publish when "publish" is explicitly true
+#   * pull requests and ordinary main pushes never trigger this workflow
+#   * an existing release is never overwritten
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing version tag to release (for example v1.0.0)"
+        required: true
+        type: string
+      publish:
+        description: "Publish the GitHub Release. Leave unchecked for a build-only dry run."
+        required: true
+        type: boolean
+        default: false
+      run_tests:
+        description: "Run the pytest suite before building."
+        required: true
+        type: boolean
+        default: true
+      run_smoke:
+        description: "Run packaged executables in smoke-test mode."
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Validate release tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+      version4: ${{ steps.version.outputs.version4 }}
+    steps:
+      - name: Check out tagged commit
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate tag format and source versions
+        id: version
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="$REF_NAME"
+          fi
+          if [ -z "$TAG" ]; then
+            echo "::error::A release tag is required."
+            exit 1
+          fi
+          if ! git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            echo "::error::Tag $TAG does not exist in the repository. Push the tag before running a manual release."
+            exit 1
+          fi
+          python scripts/build/validate_version.py --tag "$TAG" --github-output
+
+      - name: Ensure tag commit is on main
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::Release tags must point to a commit that is on main. Refusing to release."
+            exit 1
+          fi
+          echo "Tag commit is on main."
+
+      - name: Validate packaging configuration
+        run: python scripts/build/validate_packaging.py
+
+      - name: Refuse to overwrite an existing release
+        if: ${{ github.event_name == 'push' || inputs.publish == true }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::A GitHub Release already exists for $RELEASE_TAG. Refusing to overwrite it."
+            exit 1
+          fi
+          echo "No existing release found for $RELEASE_TAG."
+
+  build:
+    name: Build release artifacts
+    needs: prepare
+    uses: ./.github/workflows/build.yml
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+      ref: ${{ needs.prepare.outputs.tag }}
+      variants: both
+      run_tests: ${{ github.event_name == 'push' || inputs.run_tests }}
+      run_smoke: ${{ github.event_name == 'push' || inputs.run_smoke }}
+      retention_days: 7
+
+  publish:
+    name: Publish GitHub Release
+    needs: [prepare, build]
+    if: ${{ github.event_name == 'push' || inputs.publish == true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - name: Check out tagged commit
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download release assets
+        uses: actions/download-artifact@v4
+        with:
+          name: locano-release-assets
+          path: release-assets
+
+      - name: Verify checksums
+        run: python scripts/build/generate_checksums.py --dir release-assets --check release-assets/SHA256SUMS.txt
+
+      - name: Generate GitHub release notes
+        id: generated_notes
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          COMMIT="$(git rev-parse HEAD)"
+          gh api -X POST "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
+            -f tag_name="$RELEASE_TAG" \
+            -f target_commitish="$COMMIT" \
+            --jq .body > generated-notes.md
+          test -s generated-notes.md
+
+      - name: Generate release notes and artifact manifest
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          python scripts/build/generate_release_notes.py \
+            --version "$VERSION" \
+            --tag "$RELEASE_TAG" \
+            --assets-dir release-assets \
+            --manifest release-assets/ARTIFACTS.md \
+            --output release-notes.md \
+            --generated-notes generated-notes.md \
+            --repo "$GITHUB_REPOSITORY"
+
+      - name: Show release assets
+        run: ls -lh release-assets
+
+      - name: Refuse to overwrite an existing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::A GitHub Release already exists for $RELEASE_TAG. Refusing to overwrite it."
+            exit 1
+          fi
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          EXTRA=()
+          if [[ "$VERSION" == *-* ]]; then
+            EXTRA+=(--prerelease)
+          else
+            EXTRA+=(--latest)
+          fi
+          gh release create "$RELEASE_TAG" release-assets/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Locano $RELEASE_TAG" \
+            --notes-file release-notes.md \
+            --verify-tag \
+            "${EXTRA[@]}"
+
+      - name: Verify published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          EXPECTED_COUNT="$(find release-assets -maxdepth 1 -type f | wc -l | tr -d ' ')"
+          ACTUAL_COUNT="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets | length')"
+          if [ "$EXPECTED_COUNT" != "$ACTUAL_COUNT" ]; then
+            echo "::error::Release asset count mismatch: expected $EXPECTED_COUNT, uploaded $ACTUAL_COUNT."
+            exit 1
+          fi
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --json tagName,title,isDraft,isPrerelease,url,assets \
+            --jq '{tagName, title, isDraft, isPrerelease, url, assets: [.assets[].name]}'

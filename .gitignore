@@ -1,0 +1,88 @@
+# ---------------------------------------------------------------------------
+# Locano - ignored files
+# Never commit local model weights, runtime data, secrets or build outputs.
+# ---------------------------------------------------------------------------
+
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.pytype/
+.hypothesis/
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Build and packaging artifacts
+# (packaging/local_ai_studio.spec, packaging/version_info.txt and
+#  assets/icon.ico are required inputs and are intentionally NOT ignored.)
+build/
+dist/
+release/
+*.manifest
+generated-notes.md
+release-notes.md
+
+# Runtime data, logs, caches and secrets created by the running app
+/data/
+/logs/
+/cache/
+/.cache/
+portable.flag
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+secrets.dat
+*.log
+
+# Local model weights and downloaded model folders
+*.gguf
+*.gguf.*
+*.ggml
+*.ggml.*
+*.safetensors
+*.safetensors.*
+/models/
+/LocalAIModels/
+
+# Local environment files
+.env
+.env.*
+!.env.example
+*.local
+
+# IDE and editor files
+.vscode/
+.idea/
+.vs/
+*.iml
+*.code-workspace
+*.sublime-project
+*.sublime-workspace
+
+# Temporary files and backups
+*.tmp
+*.temp
+*.bak
+*.orig
+*.rej
+*.swp
+*.swo
+*~
+~$*
+
+# OS metadata
+.DS_Store
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/

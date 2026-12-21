@@ -1,0 +1,346 @@
+name: Build
+
+# Reusable Windows build pipeline. It builds, smoke-tests, packages and validates
+# artifacts, then uploads them as workflow artifacts. It never publishes a release.
+#
+# Called by ci.yml (portable smoke build), release.yml (both variants) and can be
+# run manually from the Actions tab with workflow_dispatch.
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: "Plain version to build (for example 1.0.0). Empty uses the source version."
+        required: false
+        type: string
+        default: ""
+      ref:
+        description: "Git ref to check out (tag, branch or SHA). Empty checks out the ref that triggered the workflow."
+        required: false
+        type: string
+        default: ""
+      variants:
+        description: "Distribution variants to package: both, portable or installer."
+        required: false
+        type: string
+        default: "both"
+      run_tests:
+        description: "Run the pytest suite before building."
+        required: false
+        type: boolean
+        default: true
+      run_smoke:
+        description: "Run packaged executables in smoke-test mode."
+        required: false
+        type: boolean
+        default: true
+      retention_days:
+        description: "Artifact retention in days (1-90)."
+        required: false
+        type: number
+        default: 14
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Optional plain version (for example 1.0.0). Leave empty to use the source version."
+        required: false
+        type: string
+        default: ""
+      ref:
+        description: "Optional Git ref to check out (tag, branch or SHA). Leave empty to build the selected workflow ref."
+        required: false
+        type: string
+        default: ""
+      variants:
+        description: "Which distribution variants to build."
+        required: true
+        type: choice
+        default: both
+        options:
+          - both
+          - portable
+          - installer
+      run_tests:
+        description: "Run the pytest suite before building."
+        required: true
+        type: boolean
+        default: true
+      run_smoke:
+        description: "Run packaged executables in smoke-test mode."
+        required: true
+        type: boolean
+        default: true
+      retention_days:
+        description: "Artifact retention in days (1-90)."
+        required: true
+        type: number
+        default: 14
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.workflow }}-${{ github.ref }}-${{ inputs.version || 'source' }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Validate version and packaging configuration
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      version4: ${{ steps.version.outputs.version4 }}
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate version metadata
+        id: version
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -n "$INPUT_VERSION" ]; then
+            python scripts/build/validate_version.py --version "$INPUT_VERSION" --github-output
+          else
+            python scripts/build/validate_version.py --github-output
+          fi
+
+      - name: Resolve variant matrix
+        id: matrix
+        shell: bash
+        env:
+          INPUT_VARIANTS: ${{ inputs.variants }}
+        run: |
+          set -euo pipefail
+          case "$INPUT_VARIANTS" in
+            both) echo 'matrix=["portable","installer"]' >> "$GITHUB_OUTPUT" ;;
+            portable) echo 'matrix=["portable"]' >> "$GITHUB_OUTPUT" ;;
+            installer) echo 'matrix=["installer"]' >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::Unsupported variants input: $INPUT_VARIANTS"; exit 1 ;;
+          esac
+
+      - name: Validate packaging configuration
+        run: python scripts/build/validate_packaging.py
+
+  bundle:
+    name: Build Windows application bundle
+    needs: prepare
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements-dev.txt
+
+      - name: Validate Python syntax
+        run: python -m compileall -q local_ai_studio tools tests scripts run.py
+
+      - name: Create build output directories
+        run: New-Item -ItemType Directory -Force -Path build/ci, build/diagnostics | Out-Null
+
+      - name: Run test suite
+        if: ${{ inputs.run_tests }}
+        run: python -m pytest -q --junitxml=build/ci/pytest.xml
+
+      - name: Build application bundle
+        shell: pwsh
+        run: |
+          $buildArgs = @(
+            "scripts/build/build_windows.py",
+            "--bundle-only",
+            "--variant", "portable",
+            "--version", "${{ needs.prepare.outputs.version }}",
+            "--skip-tests"
+          )
+          if ("${{ inputs.run_smoke }}" -ne "true") { $buildArgs += "--skip-smoke" }
+          python @buildArgs
+
+      - name: Upload application bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: locano-bundle
+          path: dist/LocanoAIStudio
+          if-no-files-found: error
+          retention-days: ${{ inputs.retention_days }}
+
+      - name: Upload build diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: locano-bundle-diagnostics
+          path: |
+            build/diagnostics/
+            build/ci/
+            build/pyinstaller/local_ai_studio/warn-*.txt
+          if-no-files-found: ignore
+          retention-days: 7
+
+  package:
+    name: Package and validate ${{ matrix.variant }}
+    needs: [prepare, bundle]
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download application bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: locano-bundle
+          path: dist/LocanoAIStudio
+
+      - name: Ensure Inno Setup
+        if: ${{ matrix.variant == 'installer' }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          function Find-Iscc {
+            $roots = @(
+              "${env:ProgramFiles(x86)}",
+              "$env:ProgramFiles",
+              "$env:LOCALAPPDATA\Programs"
+            ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+            $candidates = @()
+            foreach ($root in $roots) {
+              $dirs = Get-ChildItem -LiteralPath $root -Directory -Filter "Inno Setup*" -ErrorAction SilentlyContinue
+              foreach ($dir in $dirs) {
+                $candidates += (Join-Path $dir.FullName "ISCC.exe")
+              }
+            }
+            return ($candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1)
+          }
+          $iscc = Find-Iscc
+          if (-not $iscc) {
+            Write-Host "Inno Setup was not found; installing with Chocolatey..."
+            if (-not (Get-Command choco -ErrorAction SilentlyContinue)) {
+              throw "Inno Setup was not found and Chocolatey is unavailable."
+            }
+            choco install innosetup --no-progress -y
+            $iscc = Find-Iscc
+          }
+          if (-not $iscc) { throw "Inno Setup (ISCC.exe) is required to build the installer." }
+          "ISCC=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Using Inno Setup compiler: $iscc"
+
+      - name: Package ${{ matrix.variant }}
+        id: package
+        shell: pwsh
+        run: |
+          $buildArgs = @(
+            "scripts/build/build_windows.py",
+            "--package-only",
+            "--variant", "${{ matrix.variant }}",
+            "--version", "${{ needs.prepare.outputs.version }}",
+            "--bundle-dir", "dist/LocanoAIStudio",
+            "--output-dir", "release",
+            "--github-output"
+          )
+          if ("${{ matrix.variant }}" -eq "installer") { $buildArgs += @("--iscc", "$env:ISCC") }
+          python @buildArgs
+
+      - name: Validate ${{ matrix.variant }} artifact
+        shell: pwsh
+        run: |
+          $validateArgs = @(
+            "scripts/build/validate_artifacts.py",
+            "--variant", "${{ matrix.variant }}",
+            "--artifact", "${{ steps.package.outputs.artifact_path }}",
+            "--version", "${{ needs.prepare.outputs.version }}",
+            "--logs-dir", "build/diagnostics"
+          )
+          if ("${{ inputs.run_smoke }}" -eq "true") { $validateArgs += "--run-smoke" }
+          python @validateArgs
+
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: locano-package-${{ matrix.variant }}
+          path: ${{ steps.package.outputs.artifact_path }}
+          if-no-files-found: error
+          retention-days: ${{ inputs.retention_days }}
+
+      - name: Upload package diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: locano-diagnostics-${{ matrix.variant }}
+          path: build/diagnostics/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  collect:
+    name: Collect artifacts and checksums
+    needs: [prepare, package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download validated packages
+        uses: actions/download-artifact@v4
+        with:
+          pattern: locano-package-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        run: python scripts/build/generate_checksums.py --dir release-assets --output release-assets/SHA256SUMS.txt
+
+      - name: Verify SHA-256 checksums
+        run: python scripts/build/generate_checksums.py --dir release-assets --check release-assets/SHA256SUMS.txt
+
+      - name: List release assets
+        run: ls -lh release-assets
+
+      - name: Upload release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: locano-release-assets
+          path: release-assets/
+          if-no-files-found: error
+          retention-days: ${{ inputs.retention_days }}

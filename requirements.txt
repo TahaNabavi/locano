@@ -1,0 +1,9 @@
+# Locano AI Studio runtime dependencies (Python 3.12; 3.11+ should also work).
+# Pinned to the versions the test suite and Windows build were verified with.
+PySide6==6.12.1
+httpx==0.29.0
+pydantic==2.14.4
+psutil==7.2.2
+nvidia-ml-py==13.620.70
+markdown-it-py==4.4.0
+Pygments==2.21.0
