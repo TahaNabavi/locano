@@ -24,7 +24,7 @@ ENV/
 # Build and packaging artifacts
 # (packaging/local_ai_studio.spec, packaging/version_info.txt and
 #  assets/icon.ico are required inputs and are intentionally NOT ignored.)
-build/
+/build/
 dist/
 release/
 *.manifest
