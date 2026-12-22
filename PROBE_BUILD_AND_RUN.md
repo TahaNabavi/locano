@@ -23,8 +23,11 @@ implements 2 intercepted functions. Generate the .def file:
 python native\locano_probe\build_proxy_def.py "C:\AI\llama.cpp\ggml-base.dll" native\locano_probe\locano_probe.def
 ```
 
-This reads the exports from the original DLL and creates a module definition
-file.
+This reads the exports from the original DLL and creates both
+`locano_probe.def` (proxy exports) and `ggml-base-orig.def` (target-module
+export list). CMake turns the latter into a link-time-only import library so
+MSVC link.exe accepts the forwarded exports without adding a runtime import
+dependency.
 
 ## Step 2: Build the DLL
 

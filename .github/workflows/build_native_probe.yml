@@ -3,12 +3,16 @@ name: Build Native Probe DLL
 # Builds the locano_probe native DLL proxy for GGML computation observation.
 #
 # This workflow:
-#   1. Optionally regenerates the module definition (.def) file if a
+#   1. Optionally regenerates the module definition (.def) files if a
 #      ggml-base.dll is available at the provided runtime path; otherwise it
 #      uses the checked-in locano_probe.def (707 forwarded + 2 manual exports)
+#      and ggml-base-orig.def (import-library definition for forwarder
+#      validation)
 #   2. Builds the locano_probe C++ project in Release x64 mode using MSVC
+#      (CMake creates ggml-base-orig.lib at build time so link.exe accepts the
+#      forwarded exports; it adds no runtime import dependency)
 #   3. Verifies the built DLL architecture, exports and forwarding
-#   4. Uploads the DLL, PDB, .def file and build logs as artifacts
+#   4. Uploads the DLL, PDB, .def files and build logs as artifacts
 #
 # The original llama.cpp source and runtime binaries are never modified.
 # Compilation success does NOT imply the proxy works at runtime; a separate
@@ -107,6 +111,7 @@ jobs:
           import build_proxy_def as bpd
 
           def_path = Path("native/locano_probe/locano_probe.def")
+          import_def_path = Path("native/locano_probe/ggml-base-orig.def")
           text = def_path.read_text(encoding="utf-8")
           lines = text.splitlines()
           forwarded = [l for l in lines if bpd.FORWARD_RE.match(l.strip())]
@@ -115,20 +120,36 @@ jobs:
           print(f"Forwarded exports: {len(forwarded)}")
           print(f"Manual exports: {len(manual)}")
 
-          errors = bpd.validate_def_text(text)
+          if not import_def_path.exists():
+              errors = [f"Missing import-library definition: {import_def_path}"]
+              for e in errors:
+                  print(f"ERROR: {e}")
+              sys.exit(1)
+
+          import_text = import_def_path.read_text(encoding="utf-8")
+          import_entries = bpd._parse_import_entries(import_text)
+          print(f"Import .def entries: {len(import_entries)}")
+
+          errors = bpd.validate_def_pair(text, import_text)
           if len(forwarded) < 700:
               errors.append(f"Expected ~707 forwarded exports, found {len(forwarded)}")
+          if len(import_entries) != len(forwarded):
+              errors.append(
+                  f"Import .def has {len(import_entries)} entries, expected {len(forwarded)}"
+              )
           for name, ordinal in (
               ("ggml_backend_sched_set_eval_callback", "148"),
               ("ggml_backend_tensor_get", "160"),
           ):
               if not any(bpd.MANUAL_RE.match(l.strip()) and l.strip() == f"{name} @{ordinal}" for l in manual):
                   errors.append(f"Missing manual export {name} @{ordinal}")
+              if any(imp_name == name for imp_name, _noname in import_entries.values()):
+                  errors.append(f"Intercepted export {name} must not be in the target import .def")
           if errors:
               for e in errors:
                   print(f"ERROR: {e}")
               sys.exit(1)
-          print("OK: .def manifest uses valid MSVC EXPORTS syntax")
+          print("OK: proxy .def and import-library .def use valid MSVC syntax and match")
           '@ | python -
 
       - name: Configure CMake
@@ -190,6 +211,7 @@ jobs:
           $logDir = "native/locano_probe/build_logs"
           New-Item -ItemType Directory -Force -Path $logDir | Out-Null
           Copy-Item "native/locano_probe/locano_probe.def" $logDir -Force
+          Copy-Item "native/locano_probe/ggml-base-orig.def" $logDir -Force
           foreach ($log in @("configure.log", "build.log")) {
             if (Test-Path "native/locano_probe/$log") {
               Copy-Item "native/locano_probe/$log" $logDir -Force
@@ -213,11 +235,13 @@ jobs:
           if-no-files-found: ignore
           retention-days: ${{ inputs.retention_days }}
 
-      - name: Upload .def file artifact
+      - name: Upload .def files artifact
         uses: actions/upload-artifact@v4
         with:
           name: locano-probe-def
-          path: native/locano_probe/locano_probe.def
+          path: |
+            native/locano_probe/locano_probe.def
+            native/locano_probe/ggml-base-orig.def
           if-no-files-found: error
           retention-days: ${{ inputs.retention_days }}
 

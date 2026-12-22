@@ -83,9 +83,14 @@ def test_proxy_def_structure() -> list[str]:
     print("\n=== Test 2: Proxy .def structure ===")
     
     def_path = Path("native/locano_probe/locano_probe.def")
-    if not def_path.exists():
-        # Try to generate it
-        print("  .def file not found, generating...")
+    import_def_path = Path("native/locano_probe/ggml-base-orig.def")
+    import sys as _sys
+    _sys.path.insert(0, str(Path("native/locano_probe").resolve()))
+    import build_proxy_def as _bpd
+
+    if not def_path.exists() or not import_def_path.exists():
+        # Try to generate both .def files
+        print("  .def files not found, generating...")
         import subprocess
         result = subprocess.run(
             [sys.executable, "native/locano_probe/build_proxy_def.py",
@@ -96,8 +101,9 @@ def test_proxy_def_structure() -> list[str]:
             errors.append(f"Failed to generate .def: {result.stderr}")
             print(f"  FAILED to generate .def: {result.stderr}")
             return errors
-    
+
     content = def_path.read_text(encoding="utf-8")
+    import_content = import_def_path.read_text(encoding="utf-8") if import_def_path.exists() else ""
     
     # Check structure
     if "EXPORTS" not in content:
@@ -139,7 +145,50 @@ def test_proxy_def_structure() -> list[str]:
         errors.append(f"Too few forwarded exports: {forwarded} (expected ~707)")
     else:
         print(f"  OK: {forwarded} forwarded exports")
-    
+
+    # Companion import-library .def: required so MSVC link.exe validates
+    # `name = ggml-base-orig.name` forwarders instead of emitting LNK2001.
+    if not import_def_path.exists():
+        errors.append(f"Missing import-library .def: {import_def_path}")
+    else:
+        pair_errors = _bpd.validate_def_pair(content, import_content)
+        if pair_errors:
+            errors.append(f"Import .def mismatch: {pair_errors[0]}")
+            print(f"  FAILED: {pair_errors[0]}")
+        else:
+            import_entries = _bpd._parse_import_entries(import_content)
+            print(f"  OK: import-library .def has {len(import_entries)} matching forward targets")
+        if "LIBRARY ggml-base-orig" not in import_content:
+            errors.append("Import .def missing 'LIBRARY ggml-base-orig'")
+        imp_names = {name for name, _noname in _bpd._parse_import_entries(import_content).values()}
+        if "ggml_backend_sched_set_eval_callback" in imp_names or "ggml_backend_tensor_get" in imp_names:
+            errors.append("Import .def must not include manually intercepted exports")
+
+    # Regeneration must reproduce the checked-in .def files byte-for-byte.
+    runtime_dll = RUNTIME_DIR / "ggml-base.dll"
+    if runtime_dll.exists():
+        import subprocess, tempfile
+        with tempfile.TemporaryDirectory() as td:
+            tmp_proxy = Path(td) / "locano_probe.def"
+            result = subprocess.run(
+                [sys.executable, "native/locano_probe/build_proxy_def.py",
+                 str(runtime_dll), str(tmp_proxy)],
+                capture_output=True, text=True,
+            )
+            if result.returncode != 0:
+                errors.append(f"Regeneration failed: {result.stderr or result.stdout}")
+                print("  FAILED: .def regeneration")
+            else:
+                if tmp_proxy.read_text(encoding="utf-8") != content:
+                    errors.append("Checked-in locano_probe.def is stale (regeneration differs)")
+                    print("  FAILED: locano_probe.def differs from regenerated output")
+                tmp_import = Path(td) / "ggml-base-orig.def"
+                if not tmp_import.exists() or tmp_import.read_text(encoding="utf-8") != import_content:
+                    errors.append("Checked-in ggml-base-orig.def is stale (regeneration differs)")
+                    print("  FAILED: ggml-base-orig.def differs from regenerated output")
+                else:
+                    print("  OK: both checked-in .def files match fresh regeneration")
+
     return errors
 
 

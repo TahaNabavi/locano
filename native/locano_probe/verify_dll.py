@@ -8,6 +8,9 @@ Checks:
   3. The public locano_probe_* API exports exist.
   4. Forwarded exports from locano_probe.def are present in the DLL and point
      to ggml-base-orig.dll (export forwarding intact), and none are missing.
+  5. Companion ggml-base-orig.def (when present) matches the proxy forwarders.
+  6. ggml-base-orig.dll is not statically imported (forwarder import library
+     must be link-time only).
 
 This proves the proxy DLL is structurally correct. It does NOT prove the proxy
 works at runtime (that requires loading it next to ggml-base-orig.dll).
@@ -32,6 +35,7 @@ except ImportError:
 
 IMAGE_FILE_MACHINE_AMD64 = 0x8664
 IMPORTED_DLL = "ggml-base-orig"
+IMPORT_DEF_NAME = f"{IMPORTED_DLL}.def"
 
 REQUIRED_ORDINALS = {
     148: "ggml_backend_sched_set_eval_callback",
@@ -139,6 +143,36 @@ def main() -> int:
             expected_fwd = parse_forwarded_from_def(def_path)
             print(f".def forwarded entries: {len(expected_fwd)}")
 
+        # 5. Companion import-library .def consistency (when present).
+        import_def_path = def_path.with_name(IMPORT_DEF_NAME)
+        if import_def_path.exists():
+            try:
+                sys.path.insert(0, str(Path(__file__).resolve().parent))
+                import build_proxy_def as bpd
+
+                pair_errors = bpd.validate_def_pair(
+                    def_path.read_text(encoding="utf-8"),
+                    import_def_path.read_text(encoding="utf-8"),
+                )
+                if pair_errors:
+                    for err in pair_errors[:10]:
+                        errors.append(f"import .def: {err}")
+                else:
+                    print(f"OK: {import_def_path.name} defines all forwarded targets")
+            except Exception as exc:
+                errors.append(f"Failed to validate {import_def_path.name}: {exc}")
+
+        # 6. The target DLL must be loaded dynamically, not statically imported.
+        imports: list[str] = []
+        if hasattr(pe, "DIRECTORY_ENTRY_IMPORT"):
+            for entry in pe.DIRECTORY_ENTRY_IMPORT:
+                imports.append(entry.dll.decode("utf-8", errors="replace"))
+        print("Imported DLLs: " + (", ".join(sorted(imports)) or "<none>"))
+        if any(name.lower() in (IMPORTED_DLL, IMPORTED_DLL + ".dll") for name in imports):
+            errors.append(
+                f"DLL statically imports {IMPORTED_DLL}.dll; forwarder import library must be link-time only"
+            )
+
         missing = 0
         bad_target = 0
         bad_ordinal = 0
@@ -163,11 +197,11 @@ def main() -> int:
                     errors.append(f"{name} (ord {ordinal}) is not forwarded (expected {target})")
                 continue
             fwd_str = fwd.decode("utf-8", errors="replace")
-            if not fwd_str.startswith(IMPORTED_DLL + "."):
+            if fwd_str != target:
                 bad_target += 1
                 if bad_target <= 10:
                     errors.append(
-                        f"{name} (ord {ordinal}) forwards to '{fwd_str}', expected {IMPORTED_DLL}.*"
+                        f"{name} (ord {ordinal}) forwards to '{fwd_str}', expected '{target}'"
                     )
 
         if missing:

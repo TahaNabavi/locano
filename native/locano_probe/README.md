@@ -26,7 +26,10 @@ When llama-server loads `ggml-base.dll`, Windows loads the proxy instead.
 The proxy:
 
 1. **Forwards 707 of 709 exports** to `ggml-base-orig.dll` via module
-   definition file export forwarding (`= ggml-base-orig.name @ordinal`).
+   definition file export forwarding (`name = ggml-base-orig.name @ordinal`).
+   MSVC link.exe validates these forwarders against a link-time-only import
+   library (`ggml-base-orig.lib`) generated from `ggml-base-orig.def`; it
+   creates no static import dependency on the target DLL.
 2. **Manually implements 2 intercepted functions**:
    - `ggml_backend_sched_set_eval_callback` (ordinal 148) - chains the
      scheduler eval callback to observe tensor computation events.
@@ -52,13 +55,18 @@ Captured events are delivered to Locano via the Windows named pipe
 ### Build with CMake (MSVC)
 
 ```cmd
-:: Optional: regenerate .def from a real ggml-base.dll
+:: Optional: regenerate both .def files from a real ggml-base.dll
 python native\locano_probe\build_proxy_def.py "C:\AI\llama.cpp\ggml-base.dll" native\locano_probe\locano_probe.def
 
-:: Configure and build
+:: Configure and build (CMake creates ggml-base-orig.lib for forwarder validation)
 cmake -S native/locano_probe -B native/locano_probe/build -A x64 -DCMAKE_BUILD_TYPE=Release
 cmake --build native/locano_probe/build --config Release
 ```
+
+The generator writes `locano_probe.def` (proxy exports) and
+`ggml-base-orig.def` (target-module export list). CMake runs `lib.exe /DEF:`
+on the latter to produce a link-time import library so MSVC link.exe accepts
+the `ggml-base-orig.*` forwarders; no runtime import is added.
 
 This produces:
 - `native/locano_probe/build/Release/locano_probe.dll`
@@ -137,4 +145,5 @@ The workflow is manually triggerable via `workflow_dispatch`.
 | `build_proxy_def.py` | .def generator from PE inspection of ggml-base.dll |
 | `verify_dll.py` | Structural verification of the built proxy DLL |
 | `locano_probe.def` | Export forwarding manifest (707 forward + 2 manual) |
+| `ggml-base-orig.def` | Target-module import-library definition (link-time only) |
 | `CMakeLists.txt` | CMake build configuration |

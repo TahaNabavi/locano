@@ -52,6 +52,7 @@ evaluation. Captured events are sent to Locano via a Windows named pipe.
 | `src/telemetry.cpp` | Telemetry message construction |
 | `src/ipc.cpp` | Named pipe IPC server |
 | `locano_probe.def` | Export forwarding manifest (checked in) |
+| `ggml-base-orig.def` | Target-module import-library definition (checked in) |
 | `build_proxy_def.py` | .def file generator from PE inspection |
 | `verify_dll.py` | Structural verification of the built DLL |
 | `CMakeLists.txt` | CMake build configuration |
