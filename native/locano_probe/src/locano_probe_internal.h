@@ -110,6 +110,33 @@ struct ProbeCounters {
     std::atomic<uint64_t> tensor_events_dropped{0};
     std::atomic<uint64_t> tensor_capture_failures{0};
 
+    // --- Detailed interception counters (requested for zero-event diagnosis) ---
+    std::atomic<uint64_t> scheduler_setter_calls{0};
+    std::atomic<uint64_t> scheduler_wrappers_installed{0};
+    std::atomic<uint64_t> scheduler_instances_tracked{0};
+
+    std::atomic<uint64_t> callback_ask_true{0};
+    std::atomic<uint64_t> callback_ask_false{0};
+
+    std::atomic<uint64_t> capture_config_received{0};
+    std::atomic<uint64_t> capture_config_enabled{0};
+
+    std::atomic<uint64_t> capture_candidates{0};
+    std::atomic<uint64_t> capture_filter_rejections{0};
+    std::atomic<uint64_t> capture_rate_limit_rejections{0};
+    std::atomic<uint64_t> capture_size_rejections{0};
+
+    std::atomic<uint64_t> cpu_capture_attempts{0};
+    std::atomic<uint64_t> cpu_capture_successes{0};
+    std::atomic<uint64_t> cuda_capture_attempts{0};
+    std::atomic<uint64_t> cuda_capture_successes{0};
+
+    std::atomic<uint64_t> tensor_get_successes{0};
+    std::atomic<uint64_t> tensor_get_failures{0};
+
+    std::atomic<uint64_t> events_enqueued{0};
+    std::atomic<uint64_t> events_received_by_python{0};
+
     std::atomic<uint64_t> last_win32_error{0};
     std::atomic<int32_t>  last_error_component{0};
     std::atomic<int32_t>  last_error_operation{0};

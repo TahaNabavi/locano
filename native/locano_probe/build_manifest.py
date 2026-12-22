@@ -125,12 +125,12 @@ def main() -> int:
     manual = [
         ("dll", dll),
         ("pdb", Path(args.pdb)) if args.pdb else None,
-        ("def", Path(args.def)) if args.def else None,
+        ("def", Path(args.def_file)) if args.def_file else None,
         ("import_def", Path(args.import_def)) if args.import_def else None,
     ]
     for key, path in manual:
         if path is None:
-            continue
+            continue 
         path = path.resolve()
         entry: dict = {"path": str(path), "present": path.exists()}
         if path.exists():

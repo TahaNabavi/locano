@@ -183,19 +183,8 @@ bool locano_eval_callback(ggml_tensor* t, bool ask, void* user_data) {
         if (!probe_is_ready()) return result;
         if (ask) {
             probe_counters().interception_callback_ask_calls.fetch_add(1);
-        } else {
-            probe_counters().interception_callback_exec_calls.fetch_add(1);
-        }
-        probe_mark_interception_observed();
-        if (!t) return result;
-
-        LocanoTensorMeta meta;
-        build_meta(sched, t, &meta);
-
-        if (ask) {
-            // Ask phase: request per-node observation only when capture is
-            // enabled and this tensor matches the client's filter/backends.
             if (tensor_capture_wants(meta)) {
+                probe_counters().callback_ask_true.fetch_add(1);
                 if (!g_logged_first_callback.exchange(true)) {
                     LOG_INFO(LogComponent::Interceptor, ProbeOperation::None,
                              "first real scheduler eval callback observed (tensor=%s op=%d type=%d backend=%s)",
@@ -203,11 +192,12 @@ bool locano_eval_callback(ggml_tensor* t, bool ask, void* user_data) {
                 }
                 return true;
             }
+            probe_counters().callback_ask_false.fetch_add(1);
             return result;
         }
 
         // Exec phase: tensor compute is complete and synchronized by scheduler.
-        LocanoTensorEvent event;
+        probe_counters().callback_exec_calls.fetch_add(1);
         int32_t copy_size = 0;
         if (tensor_capture_prepare(meta, &event, &copy_size)) {
             if (copy_size > 0) {
