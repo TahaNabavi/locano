@@ -2,182 +2,301 @@
 // bounded event queue for locano_probe.
 
 #include <windows.h>
-#include <string.h>
+#include <cstring>
+#include <cstdio>
 #include <string>
 #include <vector>
+#include <deque>
 #include <mutex>
-#include <queue>
 #include <atomic>
-#include <chrono>
+#include <algorithm>
 
 #include "locano_probe_internal.h"
 
-// ---------------------------------------------------------------------------
-// Capture state
-// ---------------------------------------------------------------------------
+namespace {
 
-static std::atomic<bool>    g_capture_enabled{false};
-static std::atomic<int32_t> g_tensors_captured{0};
-static std::atomic<int32_t> g_events_dropped{0};
-static std::atomic<int64_t> g_next_tensor_id{0};
+struct CaptureState {
+    std::mutex mutex;
+    bool enabled = false;
+    int32_t max_tensors_per_second = 0;
+    int32_t max_tensor_bytes = LOCANO_PROBE_MAX_CAPTURE_BYTES;
+    int32_t max_pending_events = 1000;
+    int32_t capture_cpu = 1;
+    int32_t capture_cuda = 1;
+    std::string name_filter;
+    std::vector<int32_t> op_filter_values;
+    std::string op_filter_text;
+    int64_t last_capture_time_us = 0;
+};
 
-static std::atomic<int32_t> g_max_pending_events{1000};
-static std::atomic<int32_t> g_max_tensor_bytes{4096};
-static std::atomic<int32_t> g_max_tensors_per_second{0};
-static std::atomic<int64_t> g_last_capture_time_us{0};
+CaptureState& capture_state() {
+    static CaptureState state;
+    return state;
+}
 
-static std::atomic<int32_t> g_capture_cpu{1};
-static std::atomic<int32_t> g_capture_cuda{1};
+std::mutex g_queue_mutex;
+std::deque<LocanoTensorEvent> g_event_queue;
+std::atomic<int64_t> g_next_tensor_id{1};
 
-// Filters are written from the IPC thread and read from the compute thread.
-// A small spin lock keeps them consistent without blocking for long.
-static std::mutex g_filter_mutex;
-static char g_name_filter[256] = {0};
-static char g_op_filter[256] = {0};
-
-static std::mutex g_queue_mutex;
-static std::queue<LocanoTensorEvent> g_event_queue;
-
-// ---------------------------------------------------------------------------
-// Filter helpers
-// ---------------------------------------------------------------------------
-
-static bool name_matches_filter(const char* name) {
-    std::string filter;
-    {
-        std::lock_guard<std::mutex> lock(g_filter_mutex);
-        filter.assign(g_name_filter);
+int64_t monotonic_us() {
+    if (orig_ggml_time_us) {
+        const int64_t v = orig_ggml_time_us();
+        if (v >= 0) return v;
     }
-    if (filter.empty()) return true;
+    static const int64_t start = []() -> int64_t {
+        LARGE_INTEGER f{};
+        QueryPerformanceFrequency(&f);
+        return f.QuadPart > 0 ? f.QuadPart : 1;
+    }();
+    LARGE_INTEGER now{};
+    QueryPerformanceCounter(&now);
+    return static_cast<int64_t>((now.QuadPart * 1000000LL) / start);
+}
 
-    const std::string name_str(name ? name : "");
+std::string trim_token(const char* begin, const char* end) {
+    while (begin < end && (*begin == ' ' || *begin == '\t')) ++begin;
+    while (end > begin && (end[-1] == ' ' || end[-1] == '\t')) --end;
+    return std::string(begin, static_cast<size_t>(end - begin));
+}
+
+bool name_matches(const std::string& filter, const char* tensor_name) {
+    if (filter.empty()) return true;
+    const std::string name(tensor_name ? tensor_name : "");
     size_t start = 0;
-    while (start < filter.size()) {
+    while (start <= filter.size()) {
         size_t end = filter.find(',', start);
         if (end == std::string::npos) end = filter.size();
-        const std::string token = filter.substr(start, end - start);
-        if (!token.empty() && name_str.find(token) != std::string::npos) {
-            return true;
-        }
+        std::string token = trim_token(filter.data() + start, filter.data() + end);
+        if (!token.empty() && name.find(token) != std::string::npos) return true;
+        if (end == filter.size()) break;
         start = end + 1;
     }
     return false;
 }
 
-static bool op_matches_filter(int32_t op) {
-    std::string filter;
-    {
-        std::lock_guard<std::mutex> lock(g_filter_mutex);
-        filter.assign(g_op_filter);
-    }
-    if (filter.empty()) return true;
-
-    size_t start = 0;
-    while (start < filter.size()) {
-        size_t end = filter.find(',', start);
-        if (end == std::string::npos) end = filter.size();
-        const std::string token = filter.substr(start, end - start);
-        if (!token.empty()) {
-            try {
-                if (std::stoi(token) == op) return true;
-            } catch (...) {
-            }
-        }
-        start = end + 1;
-    }
-    return false;
+bool backend_is_accelerator(const char* backend) {
+    if (!backend || !*backend) return false;
+    if (_stricmp(backend, "CPU") == 0) return false;
+    if (_stricmp(backend, "host") == 0) return false;
+    if (_strnicmp(backend, "CPU", 3) == 0) return false;
+    return true;
 }
 
-// ---------------------------------------------------------------------------
-// Configuration
-// ---------------------------------------------------------------------------
+bool backend_allowed_locked(const CaptureState& st, const char* backend) {
+    return backend_is_accelerator(backend) ? (st.capture_cuda != 0) : (st.capture_cpu != 0);
+}
 
-void tensor_capture_set_config(const LocanoCaptureConfig* config) {
-    if (!config) return;
+bool meta_matches_locked(const CaptureState& st, const LocanoTensorMeta& meta) {
+    if (!backend_allowed_locked(st, meta.backend)) return false;
+    if (!name_matches(st.name_filter, meta.name)) return false;
+    if (!st.op_filter_values.empty()) {
+        if (std::find(st.op_filter_values.begin(), st.op_filter_values.end(), meta.op) ==
+            st.op_filter_values.end()) {
+            return false;
+        }
+    }
+    return true;
+}
 
-    g_capture_enabled.store(config->enabled != 0);
-    g_max_tensors_per_second.store(config->max_tensors_per_second);
-    g_max_tensor_bytes.store(config->max_tensor_bytes);
-    g_max_pending_events.store(config->max_pending_events);
-    g_capture_cpu.store(config->capture_cpu);
-    g_capture_cuda.store(config->capture_cuda);
+void copy_string_field(char* dst, size_t cap, const char* src) {
+    if (!dst || cap == 0) return;
+    if (!src) src = "";
+    _snprintf_s(dst, cap, _TRUNCATE, "%s", src);
+    dst[cap - 1] = '\0';
+}
 
+} // namespace
+
+bool tensor_capture_set_config(const LocanoCaptureConfig* config, const char** reason) {
+    const char* validation_reason = nullptr;
+    if (!locano_validate_capture_config(config, &validation_reason)) {
+        if (reason) *reason = validation_reason;
+        probe_set_last_error(LogComponent::TensorCapture, ProbeOperation::InvalidConfig, ERROR_INVALID_PARAMETER,
+                             "rejected capture config: %s", validation_reason ? validation_reason : "invalid");
+        return false;
+    }
+
+    // Parse op filter tokens (validated above, so this cannot fail).
+    std::vector<int32_t> ops;
+    const char* filter = config->op_filter;
+    if (filter[0] != '\0') {
+        const char* p = filter;
+        while (*p) {
+            const char* comma = std::strchr(p, ',');
+            const char* end = comma ? comma : p + std::strlen(p);
+            int32_t value = 0;
+            if (locano_parse_filter_token(p, end, &value)) ops.push_back(value);
+            if (!comma) break;
+            p = comma + 1;
+        }
+    }
+
+    CaptureState& st = capture_state();
+    bool disabled = false;
     {
-        std::lock_guard<std::mutex> lock(g_filter_mutex);
-        strncpy_s(g_name_filter, sizeof(g_name_filter), config->name_filter, _TRUNCATE);
-        strncpy_s(g_op_filter, sizeof(g_op_filter), config->op_filter, _TRUNCATE);
+        std::lock_guard<std::mutex> lock(st.mutex);
+        st.enabled = config->enabled != 0;
+        st.max_tensors_per_second = config->max_tensors_per_second;
+        st.max_tensor_bytes = config->max_tensor_bytes;
+        st.max_pending_events = config->max_pending_events;
+        st.capture_cpu = config->capture_cpu;
+        st.capture_cuda = config->capture_cuda;
+        st.name_filter.assign(config->name_filter);
+        st.op_filter_text.assign(config->op_filter);
+        st.op_filter_values = std::move(ops);
+        st.last_capture_time_us = 0;
+        disabled = !st.enabled;
     }
 
-    if (!config->enabled) {
-        std::lock_guard<std::mutex> lock(g_queue_mutex);
-        while (!g_event_queue.empty()) g_event_queue.pop();
+    if (disabled) tensor_capture_clear_queue();
+    LOG_INFO(LogComponent::TensorCapture, ProbeOperation::CaptureConfig,
+             "capture config applied enabled=%d max_tensors_per_second=%d max_tensor_bytes=%d "
+             "max_pending_events=%d capture_cpu=%d capture_cuda=%d name_filter_len=%zu op_filter_len=%zu",
+             config->enabled, config->max_tensors_per_second, config->max_tensor_bytes,
+             config->max_pending_events, config->capture_cpu, config->capture_cuda,
+             std::strlen(config->name_filter), std::strlen(config->op_filter));
+    if (reason) *reason = nullptr;
+    return true;
+}
+
+void tensor_capture_clear_config() {
+    CaptureState& st = capture_state();
+    {
+        std::lock_guard<std::mutex> lock(st.mutex);
+        st.enabled = false;
     }
+    tensor_capture_clear_queue();
 }
 
 void tensor_capture_get_status(int32_t* tensors_captured, int32_t* events_dropped) {
-    if (tensors_captured) *tensors_captured = g_tensors_captured.load();
-    if (events_dropped)   *events_dropped   = g_events_dropped.load();
+    const uint64_t generated = probe_counters().tensor_events_generated.load();
+    const uint64_t dropped = probe_counters().tensor_events_dropped.load();
+    if (tensors_captured) {
+        *tensors_captured = generated > 0x7FFFFFFFull ? 0x7FFFFFFF : static_cast<int32_t>(generated);
+    }
+    if (events_dropped) {
+        *events_dropped = dropped > 0x7FFFFFFFull ? 0x7FFFFFFF : static_cast<int32_t>(dropped);
+    }
 }
 
-// ---------------------------------------------------------------------------
-// Record a captured tensor event
-// ---------------------------------------------------------------------------
+void tensor_capture_fill_status(LocanoCaptureStatus* out) {
+    if (!out) return;
+    std::memset(out, 0, sizeof(*out));
+    const uint64_t generated = probe_counters().tensor_events_generated.load();
+    const uint64_t dropped = probe_counters().tensor_events_dropped.load();
+    out->tensors_captured = generated > 0x7FFFFFFFull ? 0x7FFFFFFF : static_cast<int32_t>(generated);
+    out->events_dropped = dropped > 0x7FFFFFFFull ? 0x7FFFFFFF : static_cast<int32_t>(dropped);
+    out->capture_enabled = tensor_capture_is_enabled() ? 1 : 0;
+    out->pending_events = tensor_capture_pending();
+    out->events_sent = probe_counters().tensor_events_sent.load();
+    out->events_generated = generated;
+}
 
-void tensor_capture_record(const char* tensor_name, int32_t op, int64_t nelements,
-                           int32_t type, const char* backend, int32_t layer_index) {
-    if (!g_capture_enabled.load()) return;
-    if (!name_matches_filter(tensor_name)) return;
-    if (!op_matches_filter(op)) return;
+bool tensor_capture_is_enabled() {
+    CaptureState& st = capture_state();
+    std::lock_guard<std::mutex> lock(st.mutex);
+    return st.enabled;
+}
 
-    // Rate limiting (0 = unlimited)
-    const int32_t max_per_second = g_max_tensors_per_second.load();
-    if (max_per_second > 0) {
-        const int64_t now = orig_ggml_time_us ? orig_ggml_time_us() : 0;
-        const int64_t last = g_last_capture_time_us.load();
-        const int64_t min_interval = 1000000LL / max_per_second;
-        if (now - last < min_interval) {
-            g_events_dropped.fetch_add(1);
-            return;
+bool tensor_capture_wants(const LocanoTensorMeta& meta) {
+    CaptureState& st = capture_state();
+    std::lock_guard<std::mutex> lock(st.mutex);
+    if (!st.enabled) return false;
+    return meta_matches_locked(st, meta);
+}
+
+bool tensor_capture_prepare(const LocanoTensorMeta& meta, LocanoTensorEvent* out_event,
+                            int32_t* copy_size) {
+    if (!out_event) return false;
+    if (copy_size) *copy_size = 0;
+
+    const int64_t now = monotonic_us();
+    int32_t max_bytes = 0;
+    int32_t max_pending = 1000;
+
+    CaptureState& st = capture_state();
+    {
+        std::lock_guard<std::mutex> lock(st.mutex);
+        if (!st.enabled || !meta_matches_locked(st, meta)) return false;
+
+        if (st.max_tensors_per_second > 0) {
+            const int64_t interval = 1000000LL / st.max_tensors_per_second;
+            if (st.last_capture_time_us != 0 && now >= st.last_capture_time_us &&
+                now - st.last_capture_time_us < interval) {
+                probe_counters().tensor_events_dropped.fetch_add(1);
+                return false;
+            }
+            st.last_capture_time_us = now;
         }
-        g_last_capture_time_us.store(now);
+        max_bytes = st.max_tensor_bytes;
+        max_pending = st.max_pending_events;
     }
+    (void)max_pending;
 
-    LocanoTensorEvent event;
-    memset(&event, 0, sizeof(event));
-    event.version = LOCANO_PROBE_PROTOCOL_VERSION;
-    event.timestamp_us = orig_ggml_time_us ? orig_ggml_time_us() : 0;
-    event.tensor_id = g_next_tensor_id.fetch_add(1);
-    event.op = op;
-    event.type = type;
-    event.ndim = 0; // tensor metadata is read heuristically; dims not populated yet
-    event.nelements = nelements;
-    strncpy_s(event.name, sizeof(event.name), tensor_name ? tensor_name : "unknown", _TRUNCATE);
-    strncpy_s(event.backend, sizeof(event.backend), backend ? backend : "unknown", _TRUNCATE);
-    event.layer_index = layer_index;
-    event.capture_size = 0;
+    std::memset(out_event, 0, sizeof(*out_event));
+    out_event->version = LOCANO_PROBE_PROTOCOL_VERSION;
+    out_event->timestamp_us = now;
+    out_event->tensor_id = g_next_tensor_id.fetch_add(1);
+    out_event->op = meta.op;
+    out_event->type = meta.type;
+    out_event->ndim = meta.ndim < 0 ? 0 : (meta.ndim > 8 ? 8 : meta.ndim);
+    out_event->nelements = meta.nelements;
+    for (int i = 0; i < 8; ++i) out_event->dims[i] = (i < 4) ? meta.dims[i] : 0;
+    copy_string_field(out_event->name, sizeof(out_event->name), meta.name);
+    copy_string_field(out_event->backend, sizeof(out_event->backend), meta.backend);
+    out_event->layer_index = meta.layer_index;
 
-    // Bounded queue: drop the oldest event when full.
-    LocanoTensorEvent to_send;
-    bool have_event = false;
+    int64_t copy = 0;
+    if (meta.nbytes > 0 && max_bytes > 0) {
+        copy = std::min<int64_t>(meta.nbytes, max_bytes);
+        copy = std::min<int64_t>(copy, static_cast<int64_t>(sizeof(out_event->capture_data)));
+    }
+    out_event->capture_size = 0; // set by interceptor after payload fetch
+    if (copy_size) *copy_size = static_cast<int32_t>(copy);
+
+    probe_counters().tensor_events_generated.fetch_add(1);
+    return true;
+}
+
+void tensor_capture_commit(const LocanoTensorEvent& event) {
+    CaptureState& st = capture_state();
+    bool overflow = false;
+    int32_t max_pending = 1000;
+    {
+        std::lock_guard<std::mutex> lock(st.mutex);
+        max_pending = st.max_pending_events;
+    }
+    if (max_pending < 1) max_pending = 1;
+
     {
         std::lock_guard<std::mutex> lock(g_queue_mutex);
-        const int32_t max_pending = g_max_pending_events.load();
-        if (max_pending > 0 && static_cast<int32_t>(g_event_queue.size()) >= max_pending) {
-            g_event_queue.pop();
-            g_events_dropped.fetch_add(1);
+        while (static_cast<int32_t>(g_event_queue.size()) >= max_pending) {
+            g_event_queue.pop_front();
+            probe_counters().tensor_events_dropped.fetch_add(1);
+            overflow = true;
         }
-        g_event_queue.push(event);
-        if (ipc_is_connected()) {
-            to_send = g_event_queue.front();
-            g_event_queue.pop();
-            have_event = true;
-        }
+        g_event_queue.push_back(event);
     }
+    (void)overflow;
+    ipc_notify_events_available();
+}
 
-    g_tensors_captured.fetch_add(1);
+bool tensor_capture_pop_event(LocanoTensorEvent* out) {
+    if (!out) return false;
+    std::lock_guard<std::mutex> lock(g_queue_mutex);
+    if (g_event_queue.empty()) return false;
+    *out = g_event_queue.front();
+    g_event_queue.pop_front();
+    return true;
+}
 
-    // Send outside the lock: pipe writes may block briefly.
-    if (have_event) {
-        ipc_send_tensor_event(to_send);
-    }
+int32_t tensor_capture_pending() {
+    std::lock_guard<std::mutex> lock(g_queue_mutex);
+    const size_t n = g_event_queue.size();
+    return n > 0x7FFFFFFFu ? 0x7FFFFFFF : static_cast<int32_t>(n);
+}
+
+void tensor_capture_clear_queue() {
+    std::lock_guard<std::mutex> lock(g_queue_mutex);
+    g_event_queue.clear();
 }

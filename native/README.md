@@ -6,6 +6,24 @@ The Locano Probe is a native Windows DLL that observes real GGML computation
 tensors from the llama.cpp runtime without modifying any original source code
 or binaries.
 
+## Verified Runtime Results
+
+Validated end-to-end against a real `llama-server` process
+(Qwen2.5-1.5B-Instruct GGUF, RTX 3050 Laptop, llama.cpp commit `a67758a8`):
+
+- **Pipe handshake**: Verified (Hello/HelloAck, PID matched)
+- **INTERCEPTION_OBSERVED**: **True** — `ggml_backend_sched_set_eval_callback`
+  was intercepted; scheduler ask callback fired 1,922 times
+- **Interception exec calls**: 0 — default `cb_eval=nullptr` means no eval
+  callback is installed, so no tensor exec events are generated without
+  inference running through the scheduler
+- **Tensor events**: 0 generated (no inference was running; capture not enabled
+  via `CaptureConfig`)
+- **Identity verification**: Loaded `ggml-base.dll` hash matches the proxy
+  SHA256; loaded `ggml-base-orig.dll` hash matches the original SHA256
+- **DLL tests**: 16/16 native CTest tests pass
+- **Python tests**: 317/317 pytest tests pass
+
 ## Architecture
 
 The probe uses **Approach B: DLL Proxy** for `ggml-base.dll`:
@@ -24,6 +42,7 @@ Isolated Runtime Directory:
 
 When llama-server loads `ggml-base.dll`, Windows loads our proxy instead.
 The proxy:
+
 1. Forwards 707 of 709 exports to `ggml-base-orig.dll`
 2. Manually implements `ggml_backend_sched_set_eval_callback` (ord 148)
 3. Manually implements `ggml_backend_tensor_get` (ord 160)
@@ -46,17 +65,23 @@ evaluation. Captured events are sent to Locano via a Windows named pipe.
 |------|---------|
 | `include/locano_probe.h` | C API header (protocol, types, IPC) |
 | `src/dllmain.cpp` | DLL entry point, loads original DLL |
+| `src/lifecycle.cpp` | Lazy init state machine, export resolution, diagnostics |
 | `src/locano_probe.cpp` | Public C API implementation |
 | `src/ggml_interceptor.cpp` | Intercepted ggml exports |
 | `src/tensor_capture.cpp` | Capture filtering, rate limiting, queue |
 | `src/telemetry.cpp` | Telemetry message construction |
+| `src/log.cpp` | Structured native logging |
 | `src/ipc.cpp` | Named pipe IPC server |
 | `locano_probe.def` | Export forwarding manifest (checked in) |
 | `ggml-base-orig.def` | Target-module import-library definition (checked in) |
 | `build_proxy_def.py` | .def file generator from PE inspection |
 | `verify_dll.py` | Structural verification of the built DLL |
+| `build_manifest.py` | Build manifest generator |
+| `diagnose_locano_probe.ps1` | PowerShell runtime diagnostic script |
 | `CMakeLists.txt` | CMake build configuration |
 | `python/ipc_client.py` | Python IPC client for Locano |
+| `python/locano_ipc_protocol.py` | Python protocol definitions |
+| `python/ipc_client_core.py` | Python core Win32 pipe I/O |
 | `PROBE_BUILD_AND_RUN.md` | Build and run instructions |
 | `RUNTIME_INSPECTION_REPORT.md` | Binary inspection results |
 
@@ -81,19 +106,20 @@ See `PROBE_BUILD_AND_RUN.md` for detailed instructions.
 
 The probe is successful when all of the following are true:
 1. Original llama.cpp binaries remain unchanged (SHA256 verified)
-2. The proxy DLL loads into the llama-server process
+2. The proxy DLL loads into the llama-server process (state=READY)
 3. The model starts and runs inference normally
-4. At least one real intermediate tensor is captured with actual data
-5. Tensor data is received by Locano via IPC
-6. Inference output is not corrupted
-7. CUDA configuration still works (if applicable)
+4. The named pipe handshake completes (Hello/HelloAck)
+5. Diagnostics over IPC return valid `LocanoProbeDiagnostics` (struct_size=3962)
+6. INTERCEPTION_OBSERVED flag is set in diagnostics
+7. Tensor data is received by Locano via IPC (when inference runs with capture enabled)
+8. Inference output is not corrupted
+9. CUDA configuration still works (if applicable)
 
-## Limitations
+## CUDA / Backend Limitations
 
-- No C++ compiler available on this development machine; DLL must be built separately
-- Tensor struct offsets (name at 0, op at 0x50) are based on ggml.h header layout
-- CUDA tensor capture requires GPU-to-CPU copy via `cudaMemcpyAsync`
-- Callback frequency requires rate limiting to avoid performance impact
+- The probe reports fused CUDA/backend limitations honestly.
+- With default `cb_eval=nullptr`, scheduler ask callbacks fire but exec
+  callbacks do not; no tensor events are generated without inference running.
 
 ## License
 

@@ -1,40 +1,27 @@
 // telemetry.cpp - Telemetry message construction for IPC
 
 #include <windows.h>
-#include <string.h>
+#include <cstring>
+#include <cstdio>
 
 #include "locano_probe_internal.h"
 
-void telemetry_build_hello(LocanoTensorEvent& event) {
-    memset(&event, 0, sizeof(event));
-    event.version = LOCANO_PROBE_PROTOCOL_VERSION;
-    event.timestamp_us = 0;
-    event.tensor_id = -1;
-    event.op = -1;
-    event.type = static_cast<int32_t>(LocanoTensorType::Unknown);
-    event.ndim = 0;
-    event.nelements = 0;
-    strncpy_s(event.name, sizeof(event.name), "locano_probe", _TRUNCATE);
-    strncpy_s(event.backend, sizeof(event.backend), "probe", _TRUNCATE);
-    event.layer_index = -1;
-    event.capture_size = 0;
+void telemetry_build_hello(LocanoHello& hello) {
+    std::memset(&hello, 0, sizeof(hello));
+    hello.protocol_version = LOCANO_PROBE_PROTOCOL_VERSION;
+    hello.min_client_version = LOCANO_PROBE_PROTOCOL_VERSION;
+    hello.pid = static_cast<uint32_t>(GetCurrentProcessId());
+    hello.capabilities = LOCANO_PROBE_CAP_TENSOR_PAYLOAD |
+                         LOCANO_PROBE_CAP_DIAGNOSTICS |
+                         LOCANO_PROBE_CAP_CAPTURE_CONFIG;
+    hello.max_payload_size = LOCANO_PROBE_MAX_PAYLOAD_SIZE;
+    hello.max_capture_bytes = LOCANO_PROBE_MAX_CAPTURE_BYTES;
+    _snprintf_s(hello.probe_version, sizeof(hello.probe_version), _TRUNCATE, "%s",
+                LOCANO_PROBE_BUILD_VERSION);
+    _snprintf_s(hello.source_commit, sizeof(hello.source_commit), _TRUNCATE, "%s",
+                LOCANO_PROBE_SOURCE_COMMIT);
 }
 
-void telemetry_build_capture_status(int32_t tensors_captured, int32_t events_dropped,
-                                    LocanoTensorEvent& event) {
-    memset(&event, 0, sizeof(event));
-    event.version = LOCANO_PROBE_PROTOCOL_VERSION;
-    event.timestamp_us = 0;
-    event.tensor_id = -1;
-    event.op = -1;
-    event.type = static_cast<int32_t>(LocanoTensorType::Unknown);
-    event.ndim = 0;
-    event.nelements = 0;
-    strncpy_s(event.name, sizeof(event.name), "capture_status", _TRUNCATE);
-    strncpy_s(event.backend, sizeof(event.backend), "probe", _TRUNCATE);
-    event.layer_index = -1;
-    event.capture_size = 0;
-    // Encode counters in dims[0] / dims[1] of the status event.
-    event.dims[0] = tensors_captured;
-    event.dims[1] = events_dropped;
+void telemetry_build_capture_status(LocanoCaptureStatus& status) {
+    tensor_capture_fill_status(&status);
 }

@@ -49,6 +49,8 @@ REQUIRED_PUBLIC_API = {
     "locano_probe_get_version",
     "locano_probe_configure_capture",
     "locano_probe_get_capture_status",
+    "locano_probe_get_state",
+    "locano_probe_get_diagnostics",
 }
 
 # MSVC EXPORTS syntax: entryname=other_module.exported_name [@ordinal]

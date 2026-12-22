@@ -1,6 +1,7 @@
 name: Build Native Probe DLL
 
-# Builds the locano_probe native DLL proxy for GGML computation observation.
+# Builds and tests the locano_probe native DLL proxy for GGML computation
+# observation.
 #
 # This workflow:
 #   1. Optionally regenerates the module definition (.def) files if a
@@ -8,15 +9,19 @@ name: Build Native Probe DLL
 #      uses the checked-in locano_probe.def (707 forwarded + 2 manual exports)
 #      and ggml-base-orig.def (import-library definition for forwarder
 #      validation)
-#   2. Builds the locano_probe C++ project in Release x64 mode using MSVC
-#      (CMake creates ggml-base-orig.lib at build time so link.exe accepts the
-#      forwarded exports; it adds no runtime import dependency)
-#   3. Verifies the built DLL architecture, exports and forwarding
-#   4. Uploads the DLL, PDB, .def files and build logs as artifacts
+#   2. Builds the locano_probe C++ project (DLL, mocks and native runtime
+#      tests) in Release x64 mode using MSVC (CMake creates ggml-base-orig.lib
+#      at build time so link.exe accepts the forwarded exports; it adds no
+#      runtime import dependency)
+#   3. Runs the native scenario tests via CTest against mock ggml-base-orig.dll
+#      variants, then runs the Python IPC client tests
+#   4. Verifies the built DLL architecture, exports and forwarding
+#   5. Generates a build manifest (version, arch, source commit, SHA256) and
+#      uploads the DLL, PDB, .def files, manifest and build/test logs
 #
 # The original llama.cpp source and runtime binaries are never modified.
-# Compilation success does NOT imply the proxy works at runtime; a separate
-# verification job checks DLL architecture, exports and forwarding.
+# Compilation success does NOT imply the proxy works inside llama-server; tests
+# here exercise the proxy against mock originals and real named pipes.
 
 on:
   workflow_dispatch:
@@ -49,7 +54,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build locano_probe DLL (x64 ${{ inputs.build_configuration }})
+    name: Build and test locano_probe DLL (x64 ${{ inputs.build_configuration }})
     runs-on: windows-2022
     timeout-minutes: 30
 
@@ -67,13 +72,13 @@ jobs:
         with:
           cmake-version: "3.28.x"
 
-      - name: Set up Python (for .def generation and DLL verification)
+      - name: Set up Python (for .def generation, tests and DLL verification)
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      - name: Install pefile
-        run: python -m pip install pefile
+      - name: Install Python dependencies
+        run: python -m pip install pefile pytest
 
       - name: Inspect runtime DLL exports (optional)
         id: inspect
@@ -164,11 +169,11 @@ jobs:
           cmake -S native/locano_probe -B native/locano_probe/build `
             -A x64 `
             -DCMAKE_BUILD_TYPE=$cmakeType `
-            -DLOCANO_PROBE_BUILD_TESTS=OFF 2>&1 |
+            -DLOCANO_PROBE_BUILD_TESTS=ON 2>&1 |
             Tee-Object -FilePath native/locano_probe/configure.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Build locano_probe DLL
+      - name: Build locano_probe DLL and native tests
         shell: pwsh
         run: |
           $cfg = "${{ inputs.build_configuration }}"
@@ -176,12 +181,28 @@ jobs:
             Tee-Object -FilePath native/locano_probe/build.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Run native runtime tests (CTest)
+        shell: pwsh
+        run: |
+          $cfg = "${{ inputs.build_configuration }}"
+          ctest --test-dir native/locano_probe/build -C $cfg --output-on-failure --timeout 60 2>&1 |
+            Tee-Object -FilePath native/locano_probe/ctest.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run Python IPC client tests (pytest)
+        shell: pwsh
+        run: |
+          python -m pytest tests/test_ipc_client.py -v 2>&1 |
+            Tee-Object -FilePath native/locano_probe/pytest.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Verify DLL architecture, exports and forwarding
         shell: pwsh
         run: |
           $cfg = "${{ inputs.build_configuration }}"
           $dllPath = "native/locano_probe/build/$cfg/locano_probe.dll"
-          python native/locano_probe/verify_dll.py $dllPath native/locano_probe/locano_probe.def
+          python native/locano_probe/verify_dll.py $dllPath native/locano_probe/locano_probe.def 2>&1 |
+            Tee-Object -FilePath native/locano_probe/verify.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Show dumpbin summary (diagnostics)
@@ -199,31 +220,46 @@ jobs:
             Write-Host "dumpbin not on PATH; verify_dll.py already checked the PE directly."
           }
 
-      - name: Stage artifacts
+      - name: Stage artifacts and generate build manifest
         shell: pwsh
         run: |
           $cfg = "${{ inputs.build_configuration }}"
           $outDir = "native/locano_probe/output/$cfg"
-          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          $logDir = "native/locano_probe/build_logs"
+          New-Item -ItemType Directory -Force -Path $outDir, $logDir | Out-Null
           Copy-Item "native/locano_probe/build/$cfg/locano_probe.dll" $outDir -Force
           $pdb = "native/locano_probe/build/$cfg/locano_probe.pdb"
-          if (Test-Path $pdb) { Copy-Item $pdb $outDir -Force }
-          $logDir = "native/locano_probe/build_logs"
-          New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+          $pdbArg = @()
+          if (Test-Path $pdb) {
+            Copy-Item $pdb $outDir -Force
+            $pdbArg = @("--pdb", (Join-Path $outDir "locano_probe.pdb"))
+          }
           Copy-Item "native/locano_probe/locano_probe.def" $logDir -Force
           Copy-Item "native/locano_probe/ggml-base-orig.def" $logDir -Force
-          foreach ($log in @("configure.log", "build.log")) {
+          foreach ($log in @("configure.log", "build.log", "ctest.log", "pytest.log", "verify.log")) {
             if (Test-Path "native/locano_probe/$log") {
               Copy-Item "native/locano_probe/$log" $logDir -Force
             }
           }
+          python native/locano_probe/build_manifest.py `
+            --dll (Join-Path $outDir "locano_probe.dll") `
+            --out (Join-Path $outDir "build_manifest.json") `
+            --def "native/locano_probe/locano_probe.def" `
+            --import-def "native/locano_probe/ggml-base-orig.def" `
+            --configuration $cfg `
+            --source-commit "${{ github.sha }}" `
+            @pdbArg
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item (Join-Path $outDir "build_manifest.json") $logDir -Force
           Get-ChildItem $outDir, $logDir | Select-Object FullName, Length
 
       - name: Upload DLL artifact
         uses: actions/upload-artifact@v4
         with:
           name: locano-probe-dll
-          path: native/locano_probe/output/${{ inputs.build_configuration }}/locano_probe.dll
+          path: |
+            native/locano_probe/output/${{ inputs.build_configuration }}/locano_probe.dll
+            native/locano_probe/output/${{ inputs.build_configuration }}/build_manifest.json
           if-no-files-found: error
           retention-days: ${{ inputs.retention_days }}
 
@@ -245,7 +281,7 @@ jobs:
           if-no-files-found: error
           retention-days: ${{ inputs.retention_days }}
 
-      - name: Upload build logs
+      - name: Upload build and test logs
         uses: actions/upload-artifact@v4
         with:
           name: locano-probe-build-logs
@@ -290,3 +326,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $hash = Get-FileHash "native/locano_probe/verify_out/locano_probe.dll" -Algorithm SHA256
           Write-Host "Artifact SHA256: $($hash.Hash)"
+
+      - name: Check build manifest
+        shell: pwsh
+        run: |
+          $manifestPath = "native/locano_probe/verify_out/build_manifest.json"
+          if (-not (Test-Path $manifestPath)) { Write-Error "Missing build manifest"; exit 1 }
+          $manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
+          $dllHash = (Get-FileHash "native/locano_probe/verify_out/locano_probe.dll" -Algorithm SHA256).Hash.ToLower()
+          Write-Host "Manifest DLL SHA256: $($manifest.artifacts.dll.sha256)"
+          Write-Host "Downloaded SHA256:   $dllHash"
+          if ($manifest.artifacts.dll.sha256 -ne $dllHash) { Write-Error "Manifest hash mismatch"; exit 1 }
+          if (-not $manifest.artifacts.dll.pe.is_x64) { Write-Error "Manifest reports non-x64 DLL"; exit 1 }
+          if ($manifest.protocol_version -ne 1) { Write-Error "Unexpected protocol version"; exit 1 }
+          Write-Host "OK: build manifest matches downloaded DLL"

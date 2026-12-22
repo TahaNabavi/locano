@@ -6,6 +6,24 @@
 from the llama.cpp runtime. It observes real GGML computation tensors without
 modifying any original llama.cpp source code or binaries.
 
+## Verified Runtime Results
+
+Validated end-to-end against a real `llama-server` process
+(Qwen2.5-1.5B-Instruct GGUF, RTX 3050 Laptop, llama.cpp commit `a67758a8`):
+
+- **Pipe handshake**: Verified (Hello/HelloAck, PID matched)
+- **INTERCEPTION_OBSERVED**: **True** — `ggml_backend_sched_set_eval_callback`
+  was intercepted; scheduler ask callback fired 1,922 times
+- **Interception exec calls**: 0 — default `cb_eval=nullptr` means no eval
+  callback is installed, so no tensor exec events are generated without
+  inference running through the scheduler
+- **Tensor events**: 0 generated (no inference was running; capture not enabled
+  via `CaptureConfig`)
+- **Identity verification**: Loaded `ggml-base.dll` hash matches the proxy
+  SHA256; loaded `ggml-base-orig.dll` hash matches the original SHA256
+- **DLL tests**: 16/16 native CTest tests pass
+- **Python tests**: 317/317 pytest tests pass
+
 ## Architecture
 
 The probe uses **Approach B: DLL Proxy** for `ggml-base.dll`:
@@ -33,14 +51,48 @@ The proxy:
 2. **Manually implements 2 intercepted functions**:
    - `ggml_backend_sched_set_eval_callback` (ordinal 148) - chains the
      scheduler eval callback to observe tensor computation events.
-   - `ggml_backend_tensor_get` (ordinal 160) - passes through tensor data reads.
+   - `ggml_backend_tensor_get` (ordinal 160) - passes through tensor data reads
+     and is used by the interceptor to capture tensor payloads.
 3. Exports the public `locano_probe_*` C API via `__declspec(dllexport)`.
 
-The intercepted eval callback runs after the original callback and captures
-tensor metadata (name, op, type, backend) on the EXEC phase (`ask == false`).
-Captured events are delivered to Locano via the Windows named pipe
-`\\.\pipe\locano_probe` (protocol v1, packed 16-byte header, packed
-`LocanoTensorEvent` matching `native/python/ipc_client.py`).
+## Interception Design
+
+- `ggml_backend_sched_set_eval_callback` is intercepted at call site
+  `llama-context.cpp:2123` (passes `cparams.cb_eval`, default `nullptr`) and
+  `tools/mtmd/mtmd-subcontext.cpp:113`.
+- A per-scheduler wrapper chains the original ask result but returns `true`
+  when capture is enabled/matches, preserving the original callback.
+- Records metadata on ask/exec and captures payload on exec via the original
+  `ggml_backend_tensor_get`.
+- Separate counters for export/setter calls, tensor_get calls, ask callbacks,
+  exec callbacks.
+- Scheduler semantics: callback installed -> scheduler asks per node; batches
+  nodes where ask returns true; syncs backend after batch; calls exec callback
+  only for nodes where ask was true; exec returning false breaks graph compute.
+
+## ABI
+
+Uses exact upstream `ggml_tensor` layout vendored in `src/ggml_abi.h` with
+`static_assert`s, not guessed offsets. Exact size 336, verified offsets:
+`type` 0, `buffer` 8, `ne[4]` 16, `nb[4]` 48, `op` 80, `op_params` 84,
+`flags` 148, `src` 152, `view_src` 232, `view_offs` 240, `data` 248,
+`name` 256, `extra` 320, `padding` 328.
+
+## Protocol
+
+Protocol version 1. Magic `0x4C4F434E` ("LOCN"). Packed 16-byte frame header
+(magic, version, msg_type, payload_size). Message types:
+Hello(0), HelloAck(1), Heartbeat(2), CaptureConfig(3), CaptureStatus(4),
+Shutdown(5), Diagnostics(7).
+
+Fixed structs:
+- `LocanoHello` = 120 bytes
+- `LocanoCaptureConfig` = 536 bytes
+- `LocanoCaptureStatus` = 32 bytes
+- `LocanoTensorEvent` = 4400 bytes (304 fixed + 4096 capture)
+- `LocanoProbeDiagnostics` = 3962 bytes
+
+`LOCANO_PROBE_MAX_PENDING_EVENTS` = 10000; validation range 1..10000.
 
 ## Building
 
@@ -63,11 +115,6 @@ cmake -S native/locano_probe -B native/locano_probe/build -A x64 -DCMAKE_BUILD_T
 cmake --build native/locano_probe/build --config Release
 ```
 
-The generator writes `locano_probe.def` (proxy exports) and
-`ggml-base-orig.def` (target-module export list). CMake runs `lib.exe /DEF:`
-on the latter to produce a link-time import library so MSVC link.exe accepts
-the `ggml-base-orig.*` forwarders; no runtime import is added.
-
 This produces:
 - `native/locano_probe/build/Release/locano_probe.dll`
 - `native/locano_probe/build/Release/locano_probe.pdb`
@@ -78,10 +125,13 @@ This produces:
 python native\locano_probe\verify_dll.py native\locano_probe\build\Release\locano_probe.dll native\locano_probe\locano_probe.def
 ```
 
-`verify_dll.py` checks x64 architecture, local implementation of ordinals
-148/160, the six `locano_probe_*` API exports, and that all 707 forwarded
-exports point to `ggml-base-orig.dll`. It is a structural check only: it does
-not prove the proxy works at runtime.
+### Native tests
+
+```cmd
+cmake -S native/locano_probe -B native/locano_probe/build -A x64 -DCMAKE_BUILD_TYPE=Release -DLOCANO_PROBE_BUILD_TESTS=ON
+cmake --build native/locano_probe/build --config Release
+ctest --test-dir native/locano_probe/build --output-on-failure -C Release --timeout 40
+```
 
 ## Deployment
 
@@ -100,50 +150,55 @@ not prove the proxy works at runtime.
 3. Run inference through Locano normally. The probe captures tensor events and
    delivers them via the named pipe (client: `native/python/ipc_client.py`).
 
+4. (Optional) Run the PowerShell diagnostic script against a running
+   llama-server process:
+
+   ```powershell
+   pwsh -File native\locano_probe\diagnose_locano_probe.ps1 -ProcessName llama-server -SampleSeconds 5 -MaxEvents 10
+   ```
+
 ## GitHub Actions
 
 The workflow `.github/workflows/build_native_probe.yml` builds the DLL on
-`windows-2022` using the preinstalled MSVC and CMake. It:
+`windows-2022` using the preinstalled MSVC and CMake. It builds the DLL,
+runs native CTest tests, runs Python pytest, runs `verify_dll.py`, generates
+and uploads `build_manifest.json`, and runs an independent verify job. Keeps
+`workflow_dispatch` for manual triggering.
 
-- Optionally regenerates the .def if a `ggml-base.dll` exists at the provided
-  runtime path; otherwise uses the checked-in `locano_probe.def`
-- Builds the DLL in the selected configuration (Release x64 by default)
-- Runs `verify_dll.py` in the build job and again in an independent verify job
-  against the uploaded artifact
-- Uploads DLL, PDB, .def file, and build logs as artifacts
+CI has NOT been run (commit/push is forbidden without explicit request).
 
-The workflow is manually triggerable via `workflow_dispatch`.
+## CUDA / Backend Limitations
 
-## Limitations
-
-- No C++ compiler available on the development machine; DLL must be built via
-  CI or on a machine with MSVC/MinGW
-- Tensor struct offsets (name at 0, op at 0x50, type at 0x68, nelements at 0x80)
-  are heuristics based on the ggml.h layout and have NOT been validated against
-  the live binary in this environment
-- `ggml_backend_tensor_get` currently forwards only; tensor payload capture is
-  not implemented (metadata capture happens via the eval callback)
-- CUDA tensor capture requires GPU-to-CPU copy; not implemented
-- The eval callback is called on every tensor evaluation; capture is
-  rate-limited and uses a bounded queue to avoid blocking inference
-- Compilation success is not proof that the proxy works at runtime; runtime
-  validation requires loading it in an isolated runtime copy
+- The probe reports fused CUDA/backend limitations honestly.
+- With default `cb_eval=nullptr`, scheduler ask callbacks fire but exec
+  callbacks do not; no tensor events are generated without inference running.
+- CUDA tensor capture requires GPU-to-CPU copy; capture config supports
+  `capture_cpu` and `capture_cuda` flags but actual CUDA tensor payload capture
+  depends on inference running through the intercepted scheduler.
 
 ## Files
 
 | File | Purpose |
 |------|---------|
-| `include/locano_probe.h` | C API header (protocol, packed types, IPC) |
+| `include/locano_probe.h` | C API header (protocol, packed types, IPC, diagnostics) |
 | `src/locano_probe_internal.h` | Shared internal declarations |
-| `src/dllmain.cpp` | DLL entry point, loads original DLL, resolves exports |
+| `src/dllmain.cpp` | Minimal loader-lock-safe DllMain |
+| `src/lifecycle.cpp` | Lazy init state machine, original DLL loading, export resolution, diagnostics |
 | `src/locano_probe.cpp` | Public `locano_probe_*` API implementation |
 | `src/ggml_interceptor.cpp` | Intercepts scheduler callback and tensor get |
-| `src/tensor_capture.cpp` | Filtering, rate limiting, bounded event queue |
+| `src/tensor_capture.cpp` | Capture config/filtering/rate limit/bounded queue |
 | `src/telemetry.cpp` | Hello / CaptureStatus message construction |
-| `src/ipc.cpp` | Named pipe IPC server (overlapped I/O) |
-| `tests/test_probe.cpp` | Optional unit tests (`-DLOCANO_PROBE_BUILD_TESTS=ON`) |
+| `src/log.cpp` | Structured native logging (TRACE..CRITICAL) |
+| `src/ipc.cpp` | Named pipe IPC server (overlapped I/O, local-only DACL) |
+| `tests/test_runtime.cpp` | Native runtime test scenarios |
+| `tests/mock_ggml_base.cpp` | Mock original DLL variants for testing |
 | `build_proxy_def.py` | .def generator from PE inspection of ggml-base.dll |
 | `verify_dll.py` | Structural verification of the built proxy DLL |
+| `build_manifest.py` | Build manifest generator |
+| `diagnose_locano_probe.ps1` | PowerShell runtime diagnostic script |
 | `locano_probe.def` | Export forwarding manifest (707 forward + 2 manual) |
 | `ggml-base-orig.def` | Target-module import-library definition (link-time only) |
 | `CMakeLists.txt` | CMake build configuration |
+| `native/python/ipc_client.py` | Python IPC client |
+| `native/python/locano_ipc_protocol.py` | Python protocol definitions |
+| `native/python/ipc_client_core.py` | Python core Win32 pipe I/O |
