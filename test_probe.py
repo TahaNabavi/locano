@@ -106,6 +106,16 @@ def test_proxy_def_structure() -> list[str]:
     else:
         print("  OK: EXPORTS section present")
     
+    # MSVC rejects GNU-style "name @ord = target @ord" with LNK1118.
+    import re as _re
+    _gnu_order = _re.compile(r"^\s*\S+\s+@\d+\s*=")
+    bad_order = [l.strip() for l in content.splitlines() if _gnu_order.match(l)]
+    if bad_order:
+        errors.append(f"DEF uses invalid MSVC ordinal-before-'=' syntax: {bad_order[0]}")
+        print(f"  FAILED: invalid MSVC syntax: {bad_order[0]}")
+    else:
+        print("  OK: forwarders use MSVC 'name = dll.name @ord' syntax")
+
     # Check intercepted functions are NOT forwarded
     if "ggml_backend_sched_set_eval_callback @148 = ggml-base-orig" in content:
         errors.append("ggml_backend_sched_set_eval_callback should NOT be forwarded")

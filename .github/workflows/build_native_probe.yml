@@ -103,29 +103,32 @@ jobs:
           import sys
           from pathlib import Path
 
+          sys.path.insert(0, "native/locano_probe")
+          import build_proxy_def as bpd
+
           def_path = Path("native/locano_probe/locano_probe.def")
           text = def_path.read_text(encoding="utf-8")
           lines = text.splitlines()
-          forwarded = [l for l in lines if "= ggml-base-orig." in l]
-          manual = [l for l in lines if "= ggml-base-orig." not in l and l.strip().startswith(("ggml", "ordinal"))]
+          forwarded = [l for l in lines if bpd.FORWARD_RE.match(l.strip())]
+          manual = [l for l in lines if bpd.MANUAL_RE.match(l.strip())]
           print(f"Total lines: {len(lines)}")
           print(f"Forwarded exports: {len(forwarded)}")
           print(f"Manual exports: {len(manual)}")
 
-          errors = []
+          errors = bpd.validate_def_text(text)
           if len(forwarded) < 700:
               errors.append(f"Expected ~707 forwarded exports, found {len(forwarded)}")
           for name, ordinal in (
               ("ggml_backend_sched_set_eval_callback", "148"),
               ("ggml_backend_tensor_get", "160"),
           ):
-              if not any(l.strip().startswith(f"{name} @{ordinal}") and "=" not in l for l in manual):
+              if not any(bpd.MANUAL_RE.match(l.strip()) and l.strip() == f"{name} @{ordinal}" for l in manual):
                   errors.append(f"Missing manual export {name} @{ordinal}")
           if errors:
               for e in errors:
                   print(f"ERROR: {e}")
               sys.exit(1)
-          print("OK: .def manifest is valid")
+          print("OK: .def manifest uses valid MSVC EXPORTS syntax")
           '@ | python -
 
       - name: Configure CMake

@@ -47,17 +47,24 @@ REQUIRED_PUBLIC_API = {
     "locano_probe_get_capture_status",
 }
 
-DEF_LINE_RE = re.compile(r"^\s*(\S+)\s+@(\d+)\s*=\s*(\S+?)\.(\S+)\s+@(\d+)\s*$")
+# MSVC EXPORTS syntax: entryname=other_module.exported_name [@ordinal]
+DEF_LINE_RE = re.compile(
+    r"^\s*(\S+)\s*=\s*([A-Za-z0-9_.\-]+)\.(\S+)\s+@(\d+)\s*$"
+)
+# Reject the GNU-style order that MSVC link.exe rejects with LNK1118.
+DEF_BAD_ORDER_RE = re.compile(r"^\s*\S+\s+@\d+\s*=")
 
 
 def parse_forwarded_from_def(def_path: Path) -> dict[int, tuple[str, str]]:
     """Return {ordinal: (name, forward_target)} for forwarded lines in .def."""
     forwarded: dict[int, tuple[str, str]] = {}
     for raw in def_path.read_text(encoding="utf-8").splitlines():
+        if DEF_BAD_ORDER_RE.match(raw):
+            raise ValueError(f"GNU-style 'name @ord = target' line is invalid for MSVC: {raw.strip()!r}")
         m = DEF_LINE_RE.match(raw)
         if not m:
             continue
-        name, ordinal, dll, target, target_ord = m.groups()
+        name, dll, target, ordinal = m.groups()
         if dll != IMPORTED_DLL:
             continue
         forwarded[int(ordinal)] = (name, f"{dll}.{target}")

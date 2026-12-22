@@ -6,6 +6,15 @@ Reads exports from the original ggml-base.dll and generates a module
 definition file that forwards all exports to ggml-base-orig.dll, except
 for the functions we intercept manually.
 
+MSVC .DEF syntax (see Microsoft "EXPORTS" reference):
+
+    entryname[=internal_name|other_module.exported_name] [@ordinal [NONAME]] [PRIVATE] [DATA]
+
+Note the ordinal comes AFTER the "=target" clause:
+    name = ggml-base-orig.name @ordinal
+NOT (GNU dlltool style, rejected by MSVC link.exe with LNK1118):
+    name @ordinal = ggml-base-orig.name @ordinal
+
 Usage:
     python build_proxy_def.py [path/to/ggml-base.dll] [output.def]
 
@@ -17,6 +26,7 @@ until a real .def is provided).
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -35,6 +45,83 @@ INTERCEPTED = {
 # Ordinals we intercept (as a backup check)
 INTERCEPTED_ORDINALS = {148, 160}
 
+# Target module for forwarded exports (loader appends .dll).
+FORWARD_MODULE = "ggml-base-orig"
+
+# MSVC EXPORTS grammar used by this generator:
+#   manual:    name @ordinal
+#   forwarded: name = ggml-base-orig.name @ordinal
+MANUAL_RE = re.compile(r"^(?P<name>\S+) @(?P<ordinal>\d+)$")
+FORWARD_RE = re.compile(
+    r"^(?P<name>\S+) = (?P<module>[A-Za-z0-9_.\-]+)\.(?P<target>\S+) @(?P<ordinal>\d+)$"
+)
+
+
+def validate_def_text(text: str) -> list[str]:
+    """Validate generated .def content against the MSVC EXPORTS grammar.
+
+    Returns a list of error strings (empty when valid).
+    """
+    errors: list[str] = []
+    names: dict[str, int] = {}
+    ordinals: dict[int, str] = {}
+    in_exports = False
+    forwarded = 0
+    manual = 0
+
+    for lineno, raw in enumerate(text.splitlines(), start=1):
+        line = raw.strip()
+        if not line or line.startswith(";"):
+            continue
+        if line == "EXPORTS":
+            in_exports = True
+            continue
+        if not in_exports:
+            errors.append(f"{lineno}: statement outside EXPORTS: {line!r}")
+            continue
+
+        m = FORWARD_RE.match(line)
+        if m:
+            forwarded += 1
+        else:
+            m = MANUAL_RE.match(line)
+            if m:
+                manual += 1
+            else:
+                errors.append(f"{lineno}: invalid MSVC .DEF export syntax: {line!r}")
+                continue
+
+        name = m.group("name")
+        ordinal = int(m.group("ordinal"))
+        if name in names:
+            errors.append(f"{lineno}: duplicate export name {name!r} (first at line {names[name]})")
+        names[name] = lineno
+        if ordinal in ordinals:
+            errors.append(
+                f"{lineno}: duplicate ordinal @{ordinal} for {name!r} "
+                f"(first used by {ordinals[ordinal]!r})"
+            )
+        ordinals[ordinal] = name
+
+    if not in_exports:
+        errors.append("missing EXPORTS section")
+    if forwarded + manual == 0:
+        errors.append("no exports generated")
+
+    return errors
+
+
+def write_def(output_path: Path, lines: list[str]) -> int:
+    text = "\n".join(lines) + "\n"
+    errors = validate_def_text(text)
+    if errors:
+        print(f"ERROR: generated .def failed validation ({len(errors)} error(s)):")
+        for err in errors[:20]:
+            print(f"  - {err}")
+        return 1
+    output_path.write_text(text, encoding="utf-8")
+    return 0
+
 
 def generate_def(ggml_base_path: Path, output_path: Path) -> int:
     """Generate .def file. Returns 0 on success, 1 on failure."""
@@ -46,21 +133,14 @@ def generate_def(ggml_base_path: Path, output_path: Path) -> int:
     lines.append("")
     lines.append("EXPORTS")
 
-    if pefile is None:
-        print("WARNING: pefile not installed; cannot read exports from DLL")
+    if pefile is None or not ggml_base_path.exists():
+        reason = "pefile not installed" if pefile is None else f"{ggml_base_path} not found"
+        print(f"WARNING: {reason}; writing minimal .def")
         lines.append("    ggml_backend_sched_set_eval_callback @148")
         lines.append("    ggml_backend_tensor_get @160")
         lines.append("")
-        output_path.write_text("\n".join(lines), encoding="utf-8")
-        print(f"Written minimal .def to {output_path} (2 manual exports, 0 forwarded)")
-        return 0
-
-    if not ggml_base_path.exists():
-        print(f"WARNING: {ggml_base_path} not found; writing minimal .def")
-        lines.append("    ggml_backend_sched_set_eval_callback @148")
-        lines.append("    ggml_backend_tensor_get @160")
-        lines.append("")
-        output_path.write_text("\n".join(lines), encoding="utf-8")
+        if write_def(output_path, lines) != 0:
+            return 1
         print(f"Written minimal .def to {output_path} (2 manual exports, 0 forwarded)")
         return 0
 
@@ -74,28 +154,33 @@ def generate_def(ggml_base_path: Path, output_path: Path) -> int:
     forwarded = 0
     manual = 0
 
-    for exp in exports:
-        name = exp.name.decode("utf-8", errors="replace") if exp.name else None
-        ordinal = exp.ordinal
+    try:
+        for exp in exports:
+            name = exp.name.decode("utf-8", errors="replace") if exp.name else None
+            ordinal = exp.ordinal
 
-        if name and name in INTERCEPTED:
-            lines.append(f"    {name} @{ordinal}")
-            manual += 1
-        elif ordinal in INTERCEPTED_ORDINALS:
-            display_name = name or f"ordinal_{ordinal}"
-            lines.append(f"    {display_name} @{ordinal}")
-            manual += 1
-        elif name:
-            lines.append(f"    {name} @{ordinal} = ggml-base-orig.{name} @{ordinal}")
-            forwarded += 1
-        else:
-            lines.append(f"    ordinal_{ordinal} @{ordinal} = ggml-base-orig.ordinal_{ordinal} @{ordinal}")
-            forwarded += 1
+            if name and name in INTERCEPTED:
+                lines.append(f"    {name} @{ordinal}")
+                manual += 1
+            elif ordinal in INTERCEPTED_ORDINALS:
+                display_name = name or f"ordinal_{ordinal}"
+                lines.append(f"    {display_name} @{ordinal}")
+                manual += 1
+            elif name:
+                # MSVC forwarder syntax: ordinal goes last.
+                lines.append(f"    {name} = {FORWARD_MODULE}.{name} @{ordinal}")
+                forwarded += 1
+            else:
+                # Ordinal-only export in the original DLL: forward by ordinal.
+                lines.append(f"    ordinal_{ordinal} = {FORWARD_MODULE}.#{ordinal} @{ordinal}")
+                forwarded += 1
+    finally:
+        pe.close()
 
     lines.append("")
 
-    output_path.write_text("\n".join(lines), encoding="utf-8")
-    pe.close()
+    if write_def(output_path, lines) != 0:
+        return 1
     print(f"Written {len(lines)} lines to {output_path}")
     print(f"  Manual (intercepted): {manual} exports")
     print(f"  Forwarded: {forwarded} exports")
