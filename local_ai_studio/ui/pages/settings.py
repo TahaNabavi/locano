@@ -43,6 +43,7 @@ _DEFAULT_PAGES = [
     ("playground", "Playground"),
     ("server", "Server"),
     ("performance", "Performance"),
+    ("neural", "Neural Studio"),
 ]
 
 _ACCENT_LABELS = {

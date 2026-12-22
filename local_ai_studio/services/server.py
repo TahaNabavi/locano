@@ -211,6 +211,102 @@ def check_port_available(host: str, port: int) -> tuple[bool, str]:
             pass
 
 
+def _pid_using_port(host: str, port: int) -> int | None:
+    """Return the PID of the process listening on ``host``:``port``, or None.
+
+    Works on Windows (netstat/taskkill) and Unix (lsof/ss + os.kill). Never
+    raises: any failure to discover the PID returns None.
+    """
+    bind_host = host
+    if host in ("localhost",):
+        bind_host = "127.0.0.1"
+
+    # ---- Windows -----------------------------------------------------------
+    if sys.platform == "win32":
+        try:
+            out = subprocess.check_output(
+                ["netstat", "-ano"], text=True, stderr=subprocess.DEVNULL, timeout=6.0
+            )
+            token = f":{port}"
+            for line in out.splitlines():
+                if token not in line or "LISTENING" not in line:
+                    continue
+                parts = line.split()
+                if len(parts) >= 5:
+                    try:
+                        return int(parts[-1])
+                    except ValueError:
+                        continue
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pass
+        return None
+
+    # ---- Unix --------------------------------------------------------------
+    # Try lsof first, then ss.
+    for cmd in (
+        ["lsof", "-t", f"-i@{bind_host}:{port}"],
+        ["ss", "-ltnp", f"sport = :{port}"],
+    ):
+        try:
+            out = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL, timeout=6.0)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if cmd[0] == "lsof":
+            for token in out.split():
+                try:
+                    return int(token)
+                except ValueError:
+                    continue
+        else:  # ss output: users:(("pid=1234",...)
+            for chunk in out.split():
+                if chunk.startswith("pid="):
+                    try:
+                        return int(chunk.split("=", 1)[1].strip('"'))
+                    except ValueError:
+                        continue
+    return None
+
+
+def kill_port_process(host: str, port: int) -> tuple[bool, str, int | None]:
+    """Find and terminate the process listening on ``host``:``port``.
+
+    Returns ``(ok, message, pid)``. ``pid`` is None when no listener was found.
+    The process is terminated gracefully first, then forcibly killed on Windows.
+    """
+    pid = _pid_using_port(host, port)
+    if pid is None:
+        return True, f"No process found listening on port {port}.", None
+
+    try:
+        if sys.platform == "win32":
+            subprocess.run(
+                ["taskkill", "/PID", str(pid), "/F"],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=8.0,
+            )
+        else:
+            os.kill(pid, 15)  # SIGTERM
+            try:
+                os.kill(pid, 0)  # still alive?
+            except OSError:
+                return True, f"Terminated process {pid} on port {port}.", pid
+            time.sleep(0.5)
+            try:
+                os.kill(pid, 9)  # SIGKILL
+            except OSError:
+                pass
+        # Re-check: port should be free now.
+        ok, _ = check_port_available(host, port)
+        if ok:
+            return True, f"Killed process {pid} on port {port}.", pid
+        return False, f"Process {pid} on port {port} could not be terminated.", pid
+    except (OSError, PermissionError, subprocess.SubprocessError) as exc:
+        return False, f"Could not kill process {pid}: {exc}", pid
+
+
+
 class ServerManager(QObject):
     state_changed = Signal(str)
     facts_changed = Signal(object)
@@ -282,6 +378,23 @@ class ServerManager(QObject):
             warnings = sum(1 for item in self._logs if item["level"] == "warning")
             errors = sum(1 for item in self._logs if item["level"] == "error")
             return warnings, errors
+
+    def kill_port_process(
+        self, host: str | None = None, port: int | None = None
+    ) -> tuple[bool, str, int | None]:
+        """Terminate whatever process is listening on ``host``:``port``.
+
+        Defaults to the configured runtime host/port. Returns ``(ok, message, pid)``.
+        """
+        if host is None or port is None:
+            runtime = self._facts.runtime
+            if runtime is not None:
+                host = host or runtime.host
+                port = port or runtime.port
+        if host is None or port is None:
+            return False, "No port configured to kill.", None
+        return kill_port_process(host, int(port))
+
 
     def build_command(
         self, runtime: RuntimeConfig, caps: BackendCapabilities

@@ -20,6 +20,7 @@ from .icons import app_icon, draw_logo, icon, pixmap
 from .pages.chat import ChatPage
 from .pages.common import STATE_TEXT, STATE_TONE
 from .pages.models import ModelsPage
+from .pages.neural import NeuralStudioPage
 from .pages.overview import OverviewPage
 from .pages.performance import PerformancePage
 from .pages.playground import PlaygroundPage
@@ -37,6 +38,7 @@ _NAV_MAIN: list[tuple[str, str, str, str]] = [
     ("playground", "Playground", "flask", "Ctrl+4"),
     ("server", "Server", "server", "Ctrl+5"),
     ("performance", "Performance", "activity", "Ctrl+6"),
+    ("neural", "Neural Studio", "cpu", "Ctrl+7"),
 ]
 _NAV_SETTINGS = ("settings", "Settings", "gear", "Ctrl+,")
 _PAGE_ORDER = [k for k, _l, _i, _s in _NAV_MAIN] + ["settings"]
@@ -92,6 +94,7 @@ class MainWindow(QMainWindow):
                 "playground": PlaygroundPage(ctx),
                 "server": ServerPage(ctx),
                 "performance": PerformancePage(ctx),
+                "neural": NeuralStudioPage(ctx),
                 "settings": SettingsPage(ctx),
             }
         except Exception:

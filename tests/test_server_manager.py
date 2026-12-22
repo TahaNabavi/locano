@@ -349,3 +349,54 @@ def test_clear_logs(exe: Path, model: Path):
     manager.clear_logs()
     assert manager.logs == []
     assert cleared == [True]
+# --------------------------------------------------------------------------- kill port
+
+def test_kill_port_process_no_listener(monkeypatch):
+    from local_ai_studio.services.server import kill_port_process
+
+    monkeypatch.setattr(subprocess, "check_output", lambda *a, **k: "")
+    monkeypatch.setattr(
+        "local_ai_studio.services.server.check_port_available", lambda h, p: (True, "")
+    )
+    ok, message, pid = kill_port_process("127.0.0.1", 8080)
+    assert ok is True
+    assert pid is None
+    assert "No process found" in message
+
+
+def test_kill_port_process_terminates_listener(monkeypatch):
+    from local_ai_studio.services.server import kill_port_process
+
+    netstat_out = "  TCP    0.0.0.0:8080    0.0.0.0:0              LISTENING       1234\n"
+    monkeypatch.setattr(subprocess, "check_output", lambda *a, **k: netstat_out)
+
+    runs = []
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *a, **k: runs.append(a) or type("CompletedProcess", (), {"returncode": 0})(),
+    )
+    monkeypatch.setattr(
+        "local_ai_studio.services.server.check_port_available", lambda h, p: (True, "")
+    )
+    ok, message, pid = kill_port_process("127.0.0.1", 8080)
+    assert ok is True
+    assert pid == 1234
+    assert runs  # taskkill was invoked
+    assert "Killed process 1234" in message
+
+
+def test_kill_port_process_cannot_free_port(monkeypatch):
+    from local_ai_studio.services.server import kill_port_process
+
+    netstat_out = "  TCP    0.0.0.0:8080    0.0.0.0:0              LISTENING       1234\n"
+    monkeypatch.setattr(subprocess, "check_output", lambda *a, **k: netstat_out)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: type("CP", (), {"returncode": 0})())
+    monkeypatch.setattr(
+        "local_ai_studio.services.server.check_port_available", lambda h, p: (False, "in use")
+    )
+    ok, message, pid = kill_port_process("127.0.0.1", 8080)
+    assert ok is False
+    assert pid == 1234
+    assert "could not be terminated" in message
+

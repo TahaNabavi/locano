@@ -6,6 +6,7 @@ import asyncio
 import logging
 import threading
 import time
+import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -39,6 +40,9 @@ class GenerationResult:
     request_payload: dict[str, Any] = field(default_factory=dict)
     mode: str = "chat"
     model: str = ""
+    request_id: str = ""
+    token_probability_events: int = 0
+    token_id_events: int = 0
 
     @property
     def ok(self) -> bool:
@@ -110,8 +114,11 @@ class StreamRunner(QObject):
         prompt: str | None = None,
         kind: str = "chat",
         tracker: Any = None,
+        observer: Any = None,
         transport: httpx.AsyncBaseTransport | None = None,
         read_timeout: float = 600.0,
+        logprobs: bool | int | None = None,
+        top_logprobs: int | None = None,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
@@ -123,8 +130,12 @@ class StreamRunner(QObject):
         self.prompt = prompt
         self.kind = kind
         self.tracker = tracker
+        self.observer = observer
+        self.request_id = uuid.uuid4().hex[:12]
         self._transport = transport
         self._read_timeout = read_timeout
+        self._logprobs = logprobs
+        self._top_logprobs = top_logprobs
         self._cancel = threading.Event()
         self._lock = threading.Lock()
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -209,7 +220,10 @@ class StreamRunner(QObject):
             messages=self.messages,
             prompt=self.prompt,
         )
-        result = GenerationResult(mode=self.mode, model=self.model, request_payload=request_payload)
+        result = GenerationResult(
+            mode=self.mode, model=self.model, request_payload=request_payload,
+            request_id=self.request_id,
+        )
         text_parts: list[str] = []
         reasoning_parts: list[str] = []
         handle = None
@@ -221,6 +235,7 @@ class StreamRunner(QObject):
         started_perf = time.perf_counter()
         first_token_perf: float | None = None
         chunks = 0
+        self._notify_observer("on_request_started", self._request_start())
         self.started.emit()
         try:
             async for event in client.stream_generation(
@@ -230,7 +245,11 @@ class StreamRunner(QObject):
                 messages=self.messages,
                 prompt=self.prompt,
                 cancel_event=self._cancel,
+                logprobs=self._logprobs,
+                top_logprobs=self._top_logprobs,
             ):
+                if event.type != "done":
+                    self._notify_observer("on_stream_event", self.request_id, event)
                 if event.type == "delta":
                     if first_token_perf is None:
                         first_token_perf = time.perf_counter()
@@ -265,6 +284,12 @@ class StreamRunner(QObject):
                         self.event.emit(event)
                 elif event.type == "finish":
                     result.finish_reason = event.finish_reason
+                elif event.type == "logprobs":
+                    result.token_probability_events += 1
+                    self.event.emit(event)
+                elif event.type == "token_ids":
+                    result.token_id_events += 1
+                    self.event.emit(event)
                 elif event.type == "error":
                     result.error = event.text
                     self.event.emit(event)
@@ -293,7 +318,45 @@ class StreamRunner(QObject):
                     self.tracker.request_finished(handle, result)
                 except Exception:
                     pass
+            self._notify_observer("on_request_finished", self.request_id, result)
         return result
+
+    # ---- Neural Studio observer hooks ----------------------------------------------
+
+    def _request_start(self) -> Any:
+        from ..neural.types import RequestStart
+
+        prompt_text = ""
+        if self.mode == "completion":
+            prompt_text = self.prompt or ""
+        elif self.messages:
+            for message in reversed(self.messages):
+                if isinstance(message, dict) and message.get("role") == "user":
+                    content = message.get("content")
+                    if isinstance(content, str):
+                        prompt_text = content
+                        break
+        return RequestStart(
+            request_id=self.request_id,
+            kind=self.kind,
+            model=self.model,
+            mode=self.mode,
+            prompt_text=prompt_text,
+            params=self.params.to_request_fields(),
+            logprobs_requested=self._logprobs is not None,
+        )
+
+    def _notify_observer(self, method: str, *args: Any) -> None:
+        observer = self.observer
+        if observer is None:
+            return
+        callback = getattr(observer, method, None)
+        if not callable(callback):
+            return
+        try:
+            callback(*args)
+        except Exception:  # noqa: BLE001 - visualization must never break inference
+            log.debug("Neural observer hook %s failed", method, exc_info=True)
 
 
 def _finalize_metrics(result: GenerationResult, chunks: int) -> None:

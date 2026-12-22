@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 from ...controller import AppContext
 from ...data.types import GenerationParams
 from ...inference.runner import GenerationResult, StreamRunner
+from ...neural.events import InferenceObserver
 from ..icons import icon
 from ..markdown import render_markdown
 from ..theme import active_palette
@@ -470,6 +471,7 @@ class PlaygroundPage(QWidget):
             prompt=raw_prompt,
             kind="playground",
             tracker=ctx.monitor.tracker,
+            observer=InferenceObserver(ctx.neural_hub, kind="playground", model=model_id),
             parent=self,
         )
         runner.event.connect(self._on_event)

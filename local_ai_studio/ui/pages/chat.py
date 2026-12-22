@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 from ...controller import AppContext
 from ...data.types import Conversation, GenerationParams, Message, Preset
 from ...inference.runner import GenerationResult, StreamRunner, build_messages
+from ...neural.events import InferenceObserver
 from ..dialogs import ask_text, confirm
 from ..icons import icon, pixmap
 from ..markdown import RenderedMarkdown, markdown_css, render_markdown
@@ -1315,6 +1316,7 @@ class ChatPage(QWidget):
             messages=payload,
             kind="chat",
             tracker=ctx.monitor.tracker,
+            observer=InferenceObserver(ctx.neural_hub, kind="chat", model=model_id),
             parent=self,
         )
         self._runner.event.connect(self._on_stream_event)

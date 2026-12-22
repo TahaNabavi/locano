@@ -26,6 +26,10 @@ MAX_STRING_BYTES = 64 * 1024 * 1024
 MAX_KEY_BYTES = 4096
 MAX_ARRAY_COUNT = 64_000_000
 MAX_DIMS = 8
+# Tensor descriptors are kept in memory for architecture visualization. This
+# comfortably covers dense and large MoE models while bounding memory for
+# pathological files.
+MAX_COLLECTED_TENSORS = 50_000
 
 # GGUF value types
 _T_UINT8, _T_INT8, _T_UINT16, _T_INT16 = 0, 1, 2, 3
@@ -147,10 +151,12 @@ _INTERESTING_SUFFIXES = (
     ".attention.key_length",
     ".attention.value_length",
     ".attention.layer_norm_rms_epsilon",
+    ".attention.sliding_window",
     ".rope.freq_base",
     ".rope.dimension_count",
     ".expert_count",
     ".expert_used_count",
+    ".expert_shared_count",
     ".vocab_size",
 )
 _INTERESTING_EXACT = {
@@ -173,6 +179,183 @@ _INTERESTING_EXACT = {
 }
 
 
+@dataclass(frozen=True)
+class TensorInfo:
+    """Descriptor of one GGUF tensor (name and GGML dimensions)."""
+
+    name: str
+    dims: tuple[int, ...] = ()
+
+
+@dataclass
+class TensorLayout:
+    """Compact, JSON-serialisable summary of tensor names grouped by role/layer.
+
+    This is derived only from real tensor descriptors in the GGUF file. It is
+    used by Neural Studio to draw structural components and to distinguish
+    tensor-backed evidence from metadata-derived inference.
+    """
+
+    roles: dict[str, int] = field(default_factory=dict)
+    layer_roles: dict[int, list[str]] = field(default_factory=dict)
+    moe_layers: list[int] = field(default_factory=list)
+    layer_count: int = 0
+    total_tensors: int = 0
+    collected_tensors: int = 0
+    truncated: bool = False
+
+    @property
+    def has_evidence(self) -> bool:
+        return self.collected_tensors > 0 and bool(self.roles)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "roles": dict(self.roles),
+            "layer_roles": {str(k): list(v) for k, v in self.layer_roles.items()},
+            "moe_layers": list(self.moe_layers),
+            "layer_count": self.layer_count,
+            "total_tensors": self.total_tensors,
+            "collected_tensors": self.collected_tensors,
+            "truncated": self.truncated,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Any) -> TensorLayout:
+        if not isinstance(data, dict):
+            return cls()
+        roles_raw = data.get("roles")
+        roles = {
+            str(k): int(v) for k, v in roles_raw.items()
+            if isinstance(k, str) and isinstance(v, (int, float))
+        } if isinstance(roles_raw, dict) else {}
+        layer_roles: dict[int, list[str]] = {}
+        layer_raw = data.get("layer_roles")
+        if isinstance(layer_raw, dict):
+            for key, value in layer_raw.items():
+                try:
+                    index = int(key)
+                except (TypeError, ValueError):
+                    continue
+                if isinstance(value, list):
+                    layer_roles[index] = [str(r) for r in value]
+        moe_raw = data.get("moe_layers")
+        moe_layers = sorted({int(x) for x in moe_raw if isinstance(x, (int, float)) and not isinstance(x, bool)}) if isinstance(moe_raw, list) else []
+        return cls(
+            roles=roles,
+            layer_roles=layer_roles,
+            moe_layers=moe_layers,
+            layer_count=_safe_int(data.get("layer_count")) or 0,
+            total_tensors=_safe_int(data.get("total_tensors")) or 0,
+            collected_tensors=_safe_int(data.get("collected_tensors")) or 0,
+            truncated=bool(data.get("truncated")),
+        )
+
+
+def _safe_int(value: Any) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return int(value)
+    return None
+
+
+_BLK_TENSOR_RE = re.compile(r"^blk\.(\d+)\.(.+)$")
+
+
+def classify_tensor(name: str) -> tuple[str, int | None, bool]:
+    """Map a GGUF tensor name to ``(role, layer_index, is_moe_tensor)``.
+
+    Only naming conventions are used. Unknown tensors fall back to ``other``
+    rather than being guessed into a component.
+    """
+    raw = name.strip()
+    match = _BLK_TENSOR_RE.match(raw)
+    layer = int(match.group(1)) if match else None
+    body = match.group(2) if match else raw
+    lower = body.lower()
+    if lower.endswith(".weight"):
+        lower = lower[:-7]
+    if layer is None:
+        if lower in ("token_embd", "token_embedding", "tok_embeddings", "word_embeddings"):
+            return "embedding", None, False
+        if lower in ("output", "lm_head", "output.weight") or lower.startswith("output."):
+            return "output", None, False
+        if lower in ("output_norm", "norm", "final_norm", "ln_f"):
+            return "output_norm", None, False
+        if lower.startswith("rope") or lower.startswith("pos_embd"):
+            return "position", None, False
+        return "other", None, False
+
+    is_moe = (
+        "ffn_gate_inp" in lower
+        or "ffn_router" in lower
+        or "ffn_gate_tid" in lower
+        or "_exps" in lower
+        or lower.endswith("exps")
+        or "expert" in lower
+    )
+    if ("ffn_gate_inp" in lower or "ffn_router" in lower or "ffn_gate_tid" in lower) \
+            and "_exps" not in lower and not lower.endswith("exps"):
+        return "moe_router", layer, True
+    if "attn_q_norm" in lower:
+        return "attn_q_norm", layer, False
+    if "attn_k_norm" in lower:
+        return "attn_k_norm", layer, False
+    if lower.startswith("attn_q") or lower.startswith("attn_query"):
+        return "attn_q", layer, False
+    if lower.startswith("attn_k") or lower.startswith("attn_key"):
+        return "attn_k", layer, False
+    if lower.startswith("attn_v") or lower.startswith("attn_value"):
+        return "attn_v", layer, False
+    if lower.startswith("attn_output") or lower in ("attn_o", "attn_out"):
+        return "attn_output", layer, False
+    if "post_attention_norm" in lower or "post_attn_norm" in lower:
+        return "post_attn_norm", layer, False
+    if "attn_norm" in lower or lower in ("ln_1", "attention_norm"):
+        return "attn_norm", layer, False
+    if "ffn_norm" in lower or "post_ffw_norm" in lower or "post_ffn_norm" in lower or lower in ("ln_2", "ffn_norm"):
+        return "ffn_norm", layer, False
+    if is_moe:
+        return "moe_expert_ffn", layer, True
+    if "ffn_gate_up" in lower or lower.startswith("ffn_gate"):
+        return "ffn_gate", layer, False
+    if lower.startswith("ffn_up"):
+        return "ffn_up", layer, False
+    if lower.startswith("ffn_down"):
+        return "ffn_down", layer, False
+    if any(token in lower for token in ("ssm", "time_mix", "conv1d", "mamba")):
+        return "ssm", layer, False
+    return "other", layer, False
+
+
+def summarize_tensor_layout(
+    tensors: list[TensorInfo],
+    *,
+    total_tensors: int | None = None,
+    truncated: bool = False,
+) -> TensorLayout:
+    layout = TensorLayout(
+        total_tensors=int(total_tensors if total_tensors is not None else len(tensors)),
+        collected_tensors=len(tensors),
+        truncated=truncated,
+    )
+    layers: dict[int, list[str]] = {}
+    moe_layers: set[int] = set()
+    for tensor in tensors:
+        role, layer, is_moe = classify_tensor(tensor.name)
+        layout.roles[role] = layout.roles.get(role, 0) + 1
+        if layer is not None:
+            bucket = layers.setdefault(layer, [])
+            if role not in bucket:
+                bucket.append(role)
+            if is_moe:
+                moe_layers.add(layer)
+    layout.layer_roles = {index: layers[index] for index in sorted(layers)}
+    layout.moe_layers = sorted(moe_layers)
+    layout.layer_count = len(layers)
+    return layout
+
+
 @dataclass
 class GgufInfo:
     path: str
@@ -192,13 +375,18 @@ class GgufInfo:
     embedding_length: int | None = None
     block_count: int | None = None
     feed_forward_length: int | None = None
+    feed_forward_lengths: list[int] = field(default_factory=list)
     head_count: int | None = None
     head_count_kv: list[int] = field(default_factory=list)
     key_length: int | None = None
     value_length: int | None = None
     rope_dimension_count: int | None = None
+    rope_freq_base: float | None = None
+    sliding_window: int | None = None
     vocab_size: int | None = None
     expert_count: int | None = None
+    expert_used_count: int | None = None
+    expert_shared_count: int | None = None
     tokenizer_model: str = ""
     has_chat_template: bool = False
     split_no: int | None = None
@@ -207,6 +395,8 @@ class GgufInfo:
     parsed_ok: bool = False
     error: str = ""
     metadata: dict[str, Any] = field(default_factory=dict)
+    tensors: list[TensorInfo] = field(default_factory=list)
+    tensor_layout: TensorLayout = field(default_factory=TensorLayout)
 
     @property
     def layers_editable(self) -> int:
@@ -440,24 +630,40 @@ def parse_gguf(path: str | os.PathLike[str], with_tensors: bool = True) -> GgufI
 
             _apply_metadata(info, kv)
 
-            if with_tensors and info.tensor_count <= 200_000:
+            tensors: list[TensorInfo] = []
+            collect_tensors = with_tensors and info.tensor_count <= 200_000
+            if collect_tensors:
                 total_params = 0
+                truncated = False
                 for _ in range(info.tensor_count):
-                    cur.read_string(max_bytes=MAX_KEY_BYTES, keep=False)  # tensor name
+                    keep_name = len(tensors) < MAX_COLLECTED_TENSORS
+                    name = cur.read_string(max_bytes=MAX_KEY_BYTES, keep=keep_name)  # tensor name
                     n_dims = cur.unpack("I", 4)
                     if n_dims > MAX_DIMS:
                         raise ModelFileError("GGUF tensor has an invalid dimension count")
                     elements = 1
+                    dims: list[int] = []
                     for _d in range(n_dims):
                         dim = cur.unpack("Q", 8)
+                        dims.append(int(dim))
                         elements *= dim
                     cur.unpack("I", 4)  # ggml type
                     cur.unpack("Q", 8)  # offset
                     if elements < 0 or elements > 10**15:
                         raise ModelFileError("GGUF tensor dimensions are implausible")
                     total_params += elements
+                    if keep_name:
+                        tensors.append(TensorInfo(name=name, dims=tuple(dims)))
+                    else:
+                        truncated = True
                 if total_params > 0:
                     info.tensor_params = total_params
+                info.tensors = tensors
+                info.tensor_layout = summarize_tensor_layout(
+                    tensors,
+                    total_tensors=info.tensor_count,
+                    truncated=truncated or len(tensors) < info.tensor_count,
+                )
 
         info.parsed_ok = True
     except ModelFileError:
@@ -483,9 +689,13 @@ def _apply_metadata(info: GgufInfo, kv: dict[str, Any]) -> None:
     info.context_length = _as_int(_first(kv, prefix + "context_length", "context_length"))
     info.embedding_length = _as_int(_first(kv, prefix + "embedding_length", "embedding_length"))
     info.block_count = _as_int(_first(kv, prefix + "block_count", "block_count"))
-    info.feed_forward_length = _as_int(
-        _first(kv, prefix + "feed_forward_length", "feed_forward_length")
-    )
+    ffn_raw = _first(kv, prefix + "feed_forward_length", "feed_forward_length")
+    if isinstance(ffn_raw, list):
+        info.feed_forward_lengths = [int(x) for x in ffn_raw if isinstance(x, (int, float)) and not isinstance(x, bool)]
+        info.feed_forward_length = info.feed_forward_lengths[0] if info.feed_forward_lengths else None
+    else:
+        info.feed_forward_length = _as_int(ffn_raw)
+        info.feed_forward_lengths = [info.feed_forward_length] if info.feed_forward_length else []
     info.head_count = _as_int(_first(kv, prefix + "attention.head_count", "attention.head_count"))
     hkv = _first(kv, prefix + "attention.head_count_kv", "attention.head_count_kv")
     if isinstance(hkv, list):
@@ -499,8 +709,14 @@ def _apply_metadata(info: GgufInfo, kv: dict[str, Any]) -> None:
     info.rope_dimension_count = _as_int(
         _first(kv, prefix + "rope.dimension_count", "rope.dimension_count")
     )
+    info.rope_freq_base = _as_float(_first(kv, prefix + "rope.freq_base", "rope.freq_base"))
+    info.sliding_window = _as_int(
+        _first(kv, prefix + "attention.sliding_window", "attention.sliding_window")
+    )
     info.vocab_size = _as_int(_first(kv, prefix + "vocab_size", "vocab_size"))
     info.expert_count = _as_int(_first(kv, prefix + "expert_count", "expert_count"))
+    info.expert_used_count = _as_int(_first(kv, prefix + "expert_used_count", "expert_used_count"))
+    info.expert_shared_count = _as_int(_first(kv, prefix + "expert_shared_count", "expert_shared_count"))
     info.tokenizer_model = str(kv.get("tokenizer.ggml.model", "") or "")
     info.split_no = _as_int(kv.get("split.no"))
     info.split_count = _as_int(kv.get("split.count"))
@@ -522,6 +738,14 @@ def _as_int(value: Any) -> int | None:
         return None
     if isinstance(value, (int, float)):
         return int(value)
+    return None
+
+
+def _as_float(value: Any) -> float | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
     return None
 
 

@@ -84,8 +84,8 @@ class InferenceClient:
             return None
         return body if status == 200 and isinstance(body, dict) else None
 
-    async def tokenize(self, content: str) -> int | None:
-        """Return the prompt token count via /tokenize, or None when unavailable."""
+    async def tokenize_ids(self, content: str) -> list[int] | None:
+        """Return token IDs for ``content`` via /tokenize, or None when unavailable."""
         try:
             async with self._new_client() as client:
                 response = await client.post(
@@ -95,9 +95,26 @@ class InferenceClient:
                 return None
             body = response.json()
             tokens = body.get("tokens") if isinstance(body, dict) else None
-            return len(tokens) if isinstance(tokens, list) else None
+            if not isinstance(tokens, list):
+                return None
+            ids: list[int] = []
+            for item in tokens:
+                if isinstance(item, bool):
+                    return None
+                if isinstance(item, int):
+                    ids.append(item)
+                elif isinstance(item, dict) and isinstance(item.get("id"), int) and not isinstance(item.get("id"), bool):
+                    ids.append(int(item["id"]))
+                else:
+                    return None
+            return ids
         except (httpx.HTTPError, ValueError):
             return None
+
+    async def tokenize(self, content: str) -> int | None:
+        """Return the prompt token count via /tokenize, or None when unavailable."""
+        ids = await self.tokenize_ids(content)
+        return len(ids) if ids is not None else None
 
     # ---- streaming generation ------------------------------------------------------
 
@@ -109,6 +126,8 @@ class InferenceClient:
         params: GenerationParams,
         messages: list[dict[str, str]] | None = None,
         prompt: str | None = None,
+        logprobs: bool | int | None = None,
+        top_logprobs: int | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "model": model or "local-model",
@@ -119,6 +138,12 @@ class InferenceClient:
             payload["prompt"] = prompt or ""
         else:
             payload["messages"] = messages or []
+        # Probability fields are opt-in so normal chat/playground requests stay
+        # identical and do not trigger server-side logprob work.
+        if logprobs is not None:
+            payload["logprobs"] = logprobs
+        if top_logprobs is not None:
+            payload["top_logprobs"] = int(top_logprobs)
         return payload
 
     async def stream_generation(
@@ -130,11 +155,14 @@ class InferenceClient:
         messages: list[dict[str, str]] | None = None,
         prompt: str | None = None,
         cancel_event: threading.Event | None = None,
+        logprobs: bool | int | None = None,
+        top_logprobs: int | None = None,
     ) -> AsyncIterator[StreamEvent]:
         """Yield StreamEvents until [DONE], an error, or cancellation."""
         path = "/v1/completions" if mode == "completion" else "/v1/chat/completions"
         payload = self.build_payload(
-            mode=mode, model=model, params=params, messages=messages, prompt=prompt
+            mode=mode, model=model, params=params, messages=messages, prompt=prompt,
+            logprobs=logprobs, top_logprobs=top_logprobs,
         )
         headers = self._headers()
         headers["Accept"] = "text/event-stream"

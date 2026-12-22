@@ -175,7 +175,7 @@ def _run_smoke(app: Any, ctx: Any, window: Any, out_dir: str) -> int:
             f"dirs={len(ctx.settings.models.directories)} scanned={bool(snap.scanned_at)}"
         )
 
-        pages = ["overview", "models", "chat", "playground", "server", "performance", "settings"]
+        pages = ["overview", "models", "chat", "playground", "server", "performance", "neural", "settings"]
         for page_id in pages:
             try:
                 window.navigate(page_id)

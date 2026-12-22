@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 
 from ...controller import AppContext
 from ...services.models import LibrarySnapshot, ModelEntry, ValidationResult
+from ...services.server import check_port_available
 from ..dialogs import FoldersDialog
 from ..icons import icon
 from ..theme import active_palette
@@ -654,6 +655,15 @@ class ModelsPage(QWidget):
             entry, loaded_keys, {pending.path_key} if pending is not None else set()
         )
 
+        # Port-occupation check: only relevant when we are not the ones using the port.
+        port_in_use = False
+        port_num = 0
+        if not is_loaded and not starting and not is_stopping_this:
+            rt = self.ctx.preview_runtime()
+            port_free, _reason = check_port_available(rt.host, rt.port)
+            port_in_use = not port_free
+            port_num = int(rt.port)
+
         # ---- title block ----
         title = QLabel(entry.display_name)
         title.setObjectName("SectionTitle")
@@ -721,6 +731,16 @@ class ModelsPage(QWidget):
                 )
             load_btn.clicked.connect(lambda: self._load_entry(entry))
             btn_row.addWidget(load_btn)
+            if port_in_use:
+                kill_btn = make_button(
+                    "Kill port",
+                    variant="danger",
+                    icon_name="stop",
+                    small=True,
+                    tooltip=f"Terminate the process using port {port_num} so this model can load.",
+                )
+                kill_btn.clicked.connect(self._kill_port)
+                btn_row.addWidget(kill_btn)
         btn_row.addStretch(1)
         body.addLayout(btn_row)
 
@@ -973,6 +993,14 @@ class ModelsPage(QWidget):
         ok = safe_load_model(self.ctx, entry, self)
         if ok:
             self._render_details()
+
+    def _kill_port(self) -> None:
+        ok, message = self.ctx.kill_port()
+        if ok:
+            self.ctx.notify(message, "success")
+        else:
+            self.ctx.notify(message, "error")
+        self._render_details()
 
     def _forget_missing(self, entry: ModelEntry) -> None:
         box = QMessageBox(self)

@@ -16,6 +16,8 @@ from ..core.errors import ModelFileError
 from ..data.repositories import ModelFileRepo, UsageRepo
 from ..gguf.reader import (
     GgufInfo,
+    TensorInfo,
+    TensorLayout,
     VramEstimate,
     detect_quantization,
     estimate_vram,
@@ -60,9 +62,12 @@ class ModelEntry:
     split_no: int | None = None
     split_count: int | None = None
     tensor_params: int | None = None
+    tensor_count: int | None = None
+    tensors: list[list[Any]] = field(default_factory=list)
     gguf_version: int | None = None
     has_chat_template: bool = False
     tokenizer_model: str = ""
+    tensor_layout: dict[str, Any] = field(default_factory=dict)
     parse_error: str = ""
     missing: bool = False
     last_loaded_at: float | None = None
@@ -115,6 +120,11 @@ class ModelEntry:
             "gguf_version": self.gguf_version,
             "has_chat_template": self.has_chat_template,
             "tokenizer_model": self.tokenizer_model,
+            "tensor_layout": self.tensor_layout,
+            "tensor_count": self.tensor_count,
+            "tensors": [
+                [str(t[0]), list(t[1])] for t in (self.tensors or [])
+            ],
         }
         return {
             "path_key": self.path_key,
@@ -149,6 +159,13 @@ class ModelEntry:
         }
 
     def to_gguf_info(self) -> GgufInfo:
+        layout = TensorLayout.from_dict(self.tensor_layout) if self.tensor_layout else TensorLayout()
+        tensors: list[TensorInfo] = []
+        for item in self.tensors:
+            if isinstance(item, (list, tuple)) and len(item) >= 2:
+                name = str(item[0])
+                dims = tuple(int(d) for d in item[1] if isinstance(d, (int, float)))
+                tensors.append(TensorInfo(name=name, dims=dims))
         return GgufInfo(
             path=self.path,
             file_size=self.size,
@@ -165,8 +182,11 @@ class ModelEntry:
             key_length=self.key_length,
             value_length=self.value_length,
             tensor_params=self.tensor_params,
+            tensor_count=self.tensor_count,
+            tensors=tensors,
             parsed_ok=self.parsed,
             error=self.parse_error,
+            tensor_layout=layout,
         )
 
 
@@ -534,9 +554,13 @@ def _apply_info(entry: ModelEntry, info: GgufInfo) -> ModelEntry:
     entry.split_no = info.split_no
     entry.split_count = info.split_count
     entry.tensor_params = info.tensor_params
+    entry.tensor_count = info.tensor_count
+    entry.tensors = [[t.name, list(t.dims)] for t in info.tensors]
     entry.gguf_version = info.gguf_version
     entry.has_chat_template = info.has_chat_template
     entry.tokenizer_model = info.tokenizer_model
+    if info.tensor_layout and info.tensor_layout.has_evidence:
+        entry.tensor_layout = info.tensor_layout.to_dict()
     entry.parse_error = ""
     return entry
 
@@ -585,9 +609,12 @@ def _entry_from_row(row: dict[str, Any]) -> ModelEntry:
         split_no=row.get("split_no"),
         split_count=row.get("split_count"),
         tensor_params=row.get("tensor_params"),
+        tensor_count=meta.get("tensor_count"),
+        tensors=meta.get("tensors") if isinstance(meta.get("tensors"), list) else [],
         gguf_version=meta.get("gguf_version"),
         has_chat_template=bool(meta.get("has_chat_template")),
         tokenizer_model=str(meta.get("tokenizer_model") or ""),
+        tensor_layout=meta.get("tensor_layout") if isinstance(meta.get("tensor_layout"), dict) else {},
         parse_error=row.get("parse_error") or "",
         missing=bool(row.get("missing")),
         first_seen=float(row.get("first_seen") or 0.0),

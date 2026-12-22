@@ -37,6 +37,7 @@ from .data.repositories import (
 )
 from .data.secrets import SecretStore
 from .inference.client import InferenceClient
+from .neural.events import InferenceEventHub
 from .services.downloads import DownloadManager
 from .services.huggingface import HuggingFaceClient
 from .services.models import LibrarySnapshot, ModelEntry, ModelLibraryService
@@ -136,6 +137,10 @@ class AppContext(QObject):
         )
         self.monitor.set_pid_provider(self._server_pid)
         self.tasks = TaskRunner(self)
+
+        # Neural Studio event hub: central bus for inference lifecycle events.
+        # Pages subscribe here; runners feed it via their observer hook.
+        self.neural_hub = InferenceEventHub(parent=self)
 
         # current metrics session (persisted to SQLite as it runs)
         self.metric_session_id = "ms_" + time.strftime("%Y%m%d-%H%M%S") + "_" + uuid.uuid4().hex[:6]
@@ -445,6 +450,15 @@ class AppContext(QObject):
         self.pending_load = None
         self.server.stop()
 
+    def kill_port(self) -> tuple[bool, str]:
+        """Kill whatever process is occupying the configured inference port.
+
+        Returns ``(ok, message)`` for display in the UI.
+        """
+        runtime = self.preview_runtime()
+        ok, message, pid = self.server.kill_port_process(runtime.host, runtime.port)
+        return ok, message
+
     def restart_server(self) -> None:
         if self.server.state not in ("running",):
             raise BackendError("The server is not running.")
@@ -490,6 +504,12 @@ class AppContext(QObject):
         self.loaded_entry = None
         if had_loaded:
             self.model_unloaded.emit()
+        # Clean up Neural Studio subscriptions on model unload so no observers
+        # outlive the loaded model / runner.
+        try:
+            self.neural_hub.unsubscribe_all()
+        except Exception:  # noqa: BLE001
+            pass
         nxt = self._pending_switch
         self._pending_switch = None
         if nxt is not None and not self._shutting_down:
