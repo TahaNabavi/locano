@@ -18,10 +18,17 @@ The probe has been validated end-to-end against a real `llama-server` process
 - **INTERCEPTION_OBSERVED**: **True** — `ggml_backend_sched_set_eval_callback`
   was intercepted; scheduler ask callback fired 1,922 times
 - **Interception exec calls**: 0 — default `cb_eval=nullptr` means no eval
-  callback is installed, so no tensor exec events are generated without
-  inference running through the scheduler
-- **Tensor events**: 0 generated (no inference was running; capture not enabled
-  via `CaptureConfig`)
+  callback is installed, so the scheduler's exec phase never fires. Tensor
+  capture instead happens through the intercepted `ggml_backend_tensor_get`
+  export, which reads tensor data during graph execution.
+- **Real inference tensor capture**: **Verified**
+  - **CPU capture**: 128 Tensor events received by Python with valid payloads
+  - **CUDA capture**: 30,624 Tensor events received by Python with valid payloads
+  - **Both backends**: 29,957 Tensor events received by Python with valid payloads
+  - **Capture disabled**: 0 events (correct negative control)
+- **Payload validation**: All events passed validation
+  (capture_size > 0, capture_size <= max_tensor_bytes, capture_data matches
+  capture_size, SHA256 digest computed)
 - **Identity verification**: Loaded `ggml-base.dll` hash matches the proxy
   SHA256 reported by diagnostics; loaded `ggml-base-orig.dll` hash matches the
   original SHA256
@@ -177,6 +184,36 @@ pwsh -File native\locano_probe\diagnose_locano_probe.ps1 -ProcessId 1234 -Timeou
 ```
 
 Exit code 0 = probe reachable and handshake verified. Exit code 1 = not verified.
+
+## Step 7b: Run Inference Integration Test
+
+The `tests/test_inference_capture.py` script performs a full end-to-end
+inference capture test against a real `llama-server` process:
+
+1. Starts an isolated llama-server with the Locano proxy DLL
+2. Connects ProbeIPCClient, completes Hello/HelloAck handshake
+3. Receives and validates LocanoProbeDiagnostics
+4. Sends CaptureConfig (capture enabled)
+5. Receives CaptureStatus acknowledgement
+6. Sends an inference request to llama-server HTTP API
+7. Collects TensorEvent messages while inference runs
+8. Validates event metadata and payload correctness
+9. Disconnects and stops the server
+
+```cmd
+:: Ensure the isolated runtime exists with the proxy DLL as ggml-base.dll
+:: and the original as ggml-base-orig.dll (see Step 4).
+
+:: Run the integration test (4 scenarios: CPU, CUDA, Both, Disabled)
+python tests/test_inference_capture.py
+```
+
+The test writes a JSON report (`capture_integration_report.json`) with
+per-scenario results including event counts, payload validation, counter
+values, and inference timing.
+
+Exit code 0 = at least one capture scenario produced real tensor events.
+Exit code 1 = no capture scenario produced events.
 
 ## Step 8: Run Tests
 

@@ -116,6 +116,8 @@ bool tensor_capture_set_config(const LocanoCaptureConfig* config, const char** r
         return false;
     }
 
+    probe_counters().capture_config_received.fetch_add(1);
+
     // Parse op filter tokens (validated above, so this cannot fail).
     std::vector<int32_t> ops;
     const char* filter = config->op_filter;
@@ -136,6 +138,7 @@ bool tensor_capture_set_config(const LocanoCaptureConfig* config, const char** r
     {
         std::lock_guard<std::mutex> lock(st.mutex);
         st.enabled = config->enabled != 0;
+        probe_counters().capture_config_enabled.fetch_add(st.enabled ? 1 : 0);
         st.max_tensors_per_second = config->max_tensors_per_second;
         st.max_tensor_bytes = config->max_tensor_bytes;
         st.max_pending_events = config->max_pending_events;
@@ -246,10 +249,22 @@ bool tensor_capture_prepare(const LocanoTensorMeta& meta, LocanoTensorEvent* out
     copy_string_field(out_event->backend, sizeof(out_event->backend), meta.backend);
     out_event->layer_index = meta.layer_index;
 
+    // Track CPU vs CUDA capture attempts based on backend classification.
+    const bool is_cuda = backend_is_accelerator(meta.backend);
+    if (is_cuda) {
+        probe_counters().cuda_capture_attempts.fetch_add(1);
+    } else {
+        probe_counters().cpu_capture_attempts.fetch_add(1);
+    }
+
     int64_t copy = 0;
     if (meta.nbytes > 0 && max_bytes > 0) {
         copy = std::min<int64_t>(meta.nbytes, max_bytes);
         copy = std::min<int64_t>(copy, static_cast<int64_t>(sizeof(out_event->capture_data)));
+    } else if (meta.nbytes > 0 && max_bytes == 0) {
+        // max_tensor_bytes == 0 means the client explicitly disabled payload capture
+        // (metadata-only). Count as size rejection.
+        probe_counters().capture_size_rejections.fetch_add(1);
     }
     out_event->capture_size = 0; // set by interceptor after payload fetch
     if (copy_size) *copy_size = static_cast<int32_t>(copy);
@@ -276,6 +291,14 @@ void tensor_capture_commit(const LocanoTensorEvent& event) {
             overflow = true;
         }
         g_event_queue.push_back(event);
+        // Count successful enqueue (CPU vs CUDA) based on backend.
+        const bool is_cuda = backend_is_accelerator(event.backend);
+        if (is_cuda) {
+            probe_counters().cuda_capture_successes.fetch_add(1);
+        } else {
+            probe_counters().cpu_capture_successes.fetch_add(1);
+        }
+        probe_counters().events_enqueued.fetch_add(1);
     }
     (void)overflow;
     ipc_notify_events_available();

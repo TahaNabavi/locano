@@ -151,6 +151,7 @@ CallbackEntry* register_entry(void* sched, GGML_BACKEND_EVAL_CALLBACK callback, 
     entry->original_user_data = user_data;
     CallbackEntry* raw = entry.get();
     g_entries.emplace(sched, std::move(entry));
+    probe_counters().scheduler_instances_tracked.fetch_add(1);
     return raw;
 }
 
@@ -181,10 +182,19 @@ bool locano_eval_callback(ggml_tensor* t, bool ask, void* user_data) {
             }
         }
         if (!probe_is_ready()) return result;
+        probe_mark_interception_observed();
+        if (!t) return result;
+
+        LocanoTensorMeta meta;
+        build_meta(sched, t, &meta);
+
         if (ask) {
             probe_counters().interception_callback_ask_calls.fetch_add(1);
+            // Ask phase: request per-node observation only when capture is
+            // enabled and this tensor matches the client's filter/backends.
             if (tensor_capture_wants(meta)) {
                 probe_counters().callback_ask_true.fetch_add(1);
+                probe_counters().capture_candidates.fetch_add(1);
                 if (!g_logged_first_callback.exchange(true)) {
                     LOG_INFO(LogComponent::Interceptor, ProbeOperation::None,
                              "first real scheduler eval callback observed (tensor=%s op=%d type=%d backend=%s)",
@@ -193,11 +203,15 @@ bool locano_eval_callback(ggml_tensor* t, bool ask, void* user_data) {
                 return true;
             }
             probe_counters().callback_ask_false.fetch_add(1);
+            probe_counters().capture_filter_rejections.fetch_add(1);
             return result;
         }
 
         // Exec phase: tensor compute is complete and synchronized by scheduler.
+        probe_counters().interception_callback_exec_calls.fetch_add(1);
         probe_counters().callback_exec_calls.fetch_add(1);
+
+        LocanoTensorEvent event;
         int32_t copy_size = 0;
         if (tensor_capture_prepare(meta, &event, &copy_size)) {
             if (copy_size > 0) {
@@ -209,15 +223,20 @@ bool locano_eval_callback(ggml_tensor* t, bool ask, void* user_data) {
                                                : static_cast<size_t>(copy_size);
                     orig_ggml_backend_tensor_get(t, event.capture_data, 0, bounded);
                     event.capture_size = static_cast<int32_t>(bounded);
+                    probe_counters().tensor_get_successes.fetch_add(1);
                 } else {
                     probe_counters().tensor_capture_failures.fetch_add(1);
+                    probe_counters().tensor_get_failures.fetch_add(1);
                     LOG_DEBUG(LogComponent::TensorCapture, ProbeOperation::None,
                               "payload capture skipped for tensor=%s (data/buffer/orig tensor_get unavailable)",
                               meta.name);
                 }
             }
             tensor_capture_commit(event);
+            probe_counters().events_enqueued.fetch_add(1);
         }
+        // tensor_capture_prepare returning false means capture is disabled or
+        // the tensor was filtered/rate-limited - not a failure.
         return result;
     } catch (...) {
         probe_counters().tensor_capture_failures.fetch_add(1);
@@ -248,6 +267,7 @@ extern "C" __declspec(dllexport) void __cdecl ggml_backend_sched_set_eval_callba
     try {
         const bool ready = probe_ensure_initialized();
         probe_counters().interception_export_calls.fetch_add(1);
+        probe_counters().scheduler_setter_calls.fetch_add(1);
         if (!orig_ggml_backend_sched_set_eval_callback) {
             if (!g_logged_missing_forwarder.exchange(true)) {
                 probe_set_last_error(LogComponent::Interceptor, ProbeOperation::ResolveExport,
@@ -271,6 +291,7 @@ extern "C" __declspec(dllexport) void __cdecl ggml_backend_sched_set_eval_callba
             orig_ggml_backend_sched_set_eval_callback(sched, callback, user_data);
             return;
         }
+        probe_counters().scheduler_wrappers_installed.fetch_add(1);
         orig_ggml_backend_sched_set_eval_callback(sched, locano_eval_callback, entry);
         LOG_DEBUG(LogComponent::Interceptor, ProbeOperation::None,
                   "installed scheduler eval callback wrapper (sched=%p had_original_callback=%d)",
@@ -305,6 +326,7 @@ extern "C" __declspec(dllexport) void __cdecl ggml_backend_tensor_get(
 
         if (!ready) return;
         probe_counters().interception_tensor_get_calls.fetch_add(1);
+        probe_counters().tensor_get_calls.fetch_add(1);
         probe_mark_interception_observed();
 
         if (!g_logged_tensor_get_path.exchange(true)) {

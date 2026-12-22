@@ -117,6 +117,7 @@ struct ProbeCounters {
 
     std::atomic<uint64_t> callback_ask_true{0};
     std::atomic<uint64_t> callback_ask_false{0};
+    std::atomic<uint64_t> callback_exec_calls{0};
 
     std::atomic<uint64_t> capture_config_received{0};
     std::atomic<uint64_t> capture_config_enabled{0};
@@ -133,6 +134,7 @@ struct ProbeCounters {
 
     std::atomic<uint64_t> tensor_get_successes{0};
     std::atomic<uint64_t> tensor_get_failures{0};
+    std::atomic<uint64_t> tensor_get_calls{0};
 
     std::atomic<uint64_t> events_enqueued{0};
     std::atomic<uint64_t> events_received_by_python{0};

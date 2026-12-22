@@ -239,6 +239,7 @@ class ProbeIPCClient:
             "read_errors": 0,
             "write_errors": 0,
             "last_error_code": 0,
+            "events_received_by_python": 0,
         }
         self._last_error_message = ""
         self._load_win32()
@@ -902,15 +903,19 @@ class ProbeIPCClient:
                             log.warning("Dropping malformed TensorEvent: %s", exc)
                             continue
                         self._inc_stats(events_received=1)
+                        events_received_by_python = 0
                         with self._callback_lock:
                             cb = self._callback
                         if cb is not None:
                             try:
                                 cb(event)
+                                events_received_by_python = 1
                             except Exception as exc:
                                 self._inc_stats(callback_errors=1)
                                 self._record_error(ERROR_GEN_FAILURE, f"callback raised {type(exc).__name__}: {exc}")
                                 log.warning("Tensor event callback raised %s: %s", type(exc).__name__, exc)
+                        if events_received_by_python:
+                            self._inc_stats(events_received_by_python=events_received_by_python)
                     elif header.msg_type == MSG_CAPTURE_STATUS:
                         try:
                             status = ProbeCaptureStatus.from_bytes(payload)
