@@ -87,7 +87,7 @@ def main() -> int:
     ap.add_argument("--dll", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--pdb")
-    ap.add_argument("--def")
+    ap.add_argument("--def", dest="def_file")
     ap.add_argument("--import-def")
     ap.add_argument("--configuration", default="Release")
     ap.add_argument("--source-commit")
@@ -122,12 +122,13 @@ def main() -> int:
         "artifacts": {},
     }
 
-    manual = [
-        ("dll", dll),
-        ("pdb", Path(args.pdb)) if args.pdb else None,
-        ("def", Path(args.def_file)) if args.def_file else None,
-        ("import_def", Path(args.import_def)) if args.import_def else None,
-    ]
+    manual = [("dll", dll)]
+    if args.pdb:
+        manual.append(("pdb", Path(args.pdb)))
+    if args.def_file:
+        manual.append(("def", Path(args.def_file)))
+    if args.import_def:
+        manual.append(("import_def", Path(args.import_def)))
     for key, path in manual:
         if path is None:
             continue 
