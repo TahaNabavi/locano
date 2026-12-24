@@ -126,6 +126,11 @@ This produces:
 - `native/locano_probe/build/Release/locano_probe.dll`
 - `native/locano_probe/build/Release/locano_probe.pdb`
 
+For deployment the built DLL is installed under the filename expected by
+llama.cpp: `ggml-base.dll`. The original runtime DLL is renamed to
+`ggml-base-orig.dll` and kept beside it. See [`PROBE_BUILD_AND_RUN.md`](../../PROBE_BUILD_AND_RUN.md)
+and [`docs/DLL_INSTALLATION.md`](../../docs/DLL_INSTALLATION.md).
+
 ### Verify the built DLL
 
 ```cmd

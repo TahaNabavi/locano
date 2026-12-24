@@ -44,6 +44,27 @@ intentionally user-supplied and configured in **Settings → Inference** (or wit
 `LOCAL_AI_STUDIO_LLAMA_SERVER` environment variable). This preserves the application's
 existing architecture and avoids shipping unverified third-party binaries.
 
+## Locano Probe (optional)
+
+The Locano Probe is an optional native GGML proxy DLL for real-time tensor capture
+in Neural Studio. It is **not required** to run Locano and is published separately
+from the application packages:
+
+| Asset | Description |
+| --- | --- |
+| `Locano-Probe-Windows-x64.zip` | Proxy DLL (installed as `ggml-base.dll`), build manifest, checksums and installation instructions. |
+| `Locano-Probe-SHA256.txt` | SHA-256 checksums for the Probe package. |
+| `locano_probe.pdb` | (optional) Debugging symbols for the proxy DLL. |
+
+The probe is built for **Windows x64** in **Release** configuration from the tagged
+source, and its exports and build manifest are verified before publishing. It is a
+binary proxy tied to a specific llama.cpp/GGML export set (recorded in
+`manifest.json`) and works with a compatible user-supplied llama.cpp build — it does
+not replace or bundle the original `ggml-base.dll`.
+
+Installation and rollback steps are in [`docs/DLL_INSTALLATION.md`](../docs/DLL_INSTALLATION.md).
+Capture is disabled by default; nothing is captured unless enabled in Neural Studio.
+
 ## Installation
 
 ### Portable ZIP

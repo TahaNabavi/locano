@@ -24,8 +24,40 @@ name: Build Native Probe DLL
 # here exercise the proxy against mock originals and real named pipes.
 
 on:
+  # Called by the Release workflow to build the native Probe DLL as part of a
+  # tagged release, and runnable manually for iteration.
+  workflow_call:
+    inputs:
+      ref:
+        description: "Git ref to check out (tag, branch or SHA). Empty checks out the triggering ref."
+        required: false
+        type: string
+        default: ""
+      runtime_dir:
+        description: "Path to llama.cpp runtime directory (optional, used to regenerate .def)"
+        required: false
+        type: string
+        default: "C:\\AI\\llama.cpp"
+      build_configuration:
+        description: "Build configuration"
+        required: false
+        type: choice
+        default: Release
+        options:
+          - Release
+          - Debug
+      retention_days:
+        description: "Artifact retention in days (1-90)"
+        required: false
+        type: number
+        default: 14
   workflow_dispatch:
     inputs:
+      ref:
+        description: "Optional Git ref to check out (tag, branch or SHA). Leave empty to build the selected workflow ref."
+        required: false
+        type: string
+        default: ""
       runtime_dir:
         description: "Path to llama.cpp runtime directory (optional, used to regenerate .def)"
         required: false
@@ -61,6 +93,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
 
       - name: Set up MSVC (x64)
         uses: ilammy/msvc-dev-cmd@v1
@@ -201,9 +235,14 @@ jobs:
         run: |
           $cfg = "${{ inputs.build_configuration }}"
           $dllPath = "native/locano_probe/build/$cfg/locano_probe.dll"
+          $verifyResult = "passed"
           python native/locano_probe/verify_dll.py $dllPath native/locano_probe/locano_probe.def 2>&1 |
             Tee-Object -FilePath native/locano_probe/verify.log
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($LASTEXITCODE -ne 0) {
+            $verifyResult = "failed"
+            exit $LASTEXITCODE
+          }
+          $verifyResult | Out-File -FilePath native/locano_probe/verify_result.txt -Encoding utf8
 
       - name: Show dumpbin summary (diagnostics)
         shell: pwsh
@@ -248,6 +287,8 @@ jobs:
             --import-def "native/locano_probe/ggml-base-orig.def" `
             --configuration $cfg `
             --source-commit "${{ github.sha }}" `
+            --target-llama-commit a67758a8 `
+            --verify-result (Get-Content native/locano_probe/verify_result.txt -Raw).Trim() `
             @pdbArg
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item (Join-Path $outDir "build_manifest.json") $logDir -Force
@@ -298,6 +339,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -340,3 +383,99 @@ jobs:
           if (-not $manifest.artifacts.dll.pe.is_x64) { Write-Error "Manifest reports non-x64 DLL"; exit 1 }
           if ($manifest.protocol_version -ne 1) { Write-Error "Unexpected protocol version"; exit 1 }
           Write-Host "OK: build manifest matches downloaded DLL"
+
+  package:
+    name: Assemble user-facing Probe release package
+    needs: [build, verify]
+    runs-on: windows-2022
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      - name: Download DLL and manifest artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: locano-probe-dll
+          path: native/locano_probe/package_in
+
+      - name: Download PDB artifact (optional)
+        uses: actions/download-artifact@v4
+        with:
+          name: locano-probe-pdb
+          path: native/locano_probe/package_in
+        continue-on-error: true
+
+      - name: Stage package files, ZIP and checksums
+        shell: pwsh
+        run: |
+          $cfg = "${{ inputs.build_configuration }}"
+          $root = "native/locano_probe"
+          $in = "$root/package_in"
+          $pkgDir = "$root/package/Locano-Probe-Windows-x64"
+          if (Test-Path $pkgDir) { Remove-Item -Recurse -Force $pkgDir }
+          New-Item -ItemType Directory -Force -Path $pkgDir | Out-Null
+
+          # The proxy DLL ships under the filename expected by llama.cpp:
+          # ggml-base.dll (not locano_probe.dll).
+          Copy-Item "$in/locano_probe.dll" "$pkgDir/ggml-base.dll" -Force
+          Copy-Item "$in/build_manifest.json" "$pkgDir/manifest.json" -Force
+          $pdb = "$in/locano_probe.pdb"
+          if (Test-Path $pdb) { Copy-Item $pdb "$pkgDir/locano_probe.pdb" -Force }
+          Copy-Item "$root/INSTALL.md" "$pkgDir/INSTALL.md" -Force
+
+          # SHA256SUMS.txt ships inside the package.
+          Push-Location $pkgDir
+          Get-ChildItem ggml-base.dll, locano_probe.pdb -ErrorAction SilentlyContinue |
+            ForEach-Object { Get-FileHash $_.Name -Algorithm SHA256 } |
+            ForEach-Object { "$($_.Hash)  $($_.Path)" } |
+            Out-File -FilePath SHA256SUMS.txt -Encoding utf8
+          Pop-Location
+
+          # User-facing ZIP archive.
+          $zipPath = "$root/package/Locano-Probe-Windows-x64.zip"
+          if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+          Compress-Archive -Path "$pkgDir\*" -DestinationPath $zipPath
+
+          # Top-level release checksums: ZIP and the correctly named DLL.
+          {
+            Get-FileHash $zipPath -Algorithm SHA256 | ForEach-Object { "$($_.Hash)  Locano-Probe-Windows-x64.zip" }
+            Get-FileHash "$pkgDir/ggml-base.dll" -Algorithm SHA256 | ForEach-Object { "$($_.Hash)  ggml-base.dll" }
+          } | Out-File -FilePath "$root/package/Locano-Probe-SHA256.txt" -Encoding utf8
+
+          Get-ChildItem $root/package | Select-Object Name, Length
+
+      - name: Upload Probe release package (ZIP)
+        uses: actions/upload-artifact@v4
+        with:
+          name: locano-probe-package
+          path: native/locano_probe/package/Locano-Probe-Windows-x64.zip
+          if-no-files-found: error
+          retention-days: ${{ inputs.retention_days }}
+
+      - name: Upload Proxy DLL (ggml-base.dll)
+        uses: actions/upload-artifact@v4
+        with:
+          name: locano-probe-dll-file
+          path: native/locano_probe/package/Locano-Probe-Windows-x64/ggml-base.dll
+          if-no-files-found: error
+          retention-days: ${{ inputs.retention_days }}
+
+      - name: Upload Probe checksums
+        uses: actions/upload-artifact@v4
+        with:
+          name: locano-probe-sha256
+          path: native/locano_probe/package/Locano-Probe-SHA256.txt
+          if-no-files-found: error
+          retention-days: ${{ inputs.retention_days }}
+
+      - name: Upload Probe PDB (optional debugging symbols)
+        uses: actions/upload-artifact@v4
+        with:
+          name: locano-probe-pdb-file
+          path: native/locano_probe/package/Locano-Probe-Windows-x64/locano_probe.pdb
+          if-no-files-found: ignore
+          retention-days: ${{ inputs.retention_days }}

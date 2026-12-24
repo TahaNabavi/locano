@@ -91,6 +91,12 @@ def main() -> int:
     ap.add_argument("--import-def")
     ap.add_argument("--configuration", default="Release")
     ap.add_argument("--source-commit")
+    ap.add_argument("--target-llama-commit", default="unknown",
+                    help="Target llama.cpp/GGML compatibility revision the proxy was built against")
+    ap.add_argument("--verify-result", default="not_run",
+                    help="Export verification result: passed / failed / not_run")
+    ap.add_argument("--tests", default="not_run",
+                    help="Relevant test results summary")
     ap.add_argument("--artifact-dir")
     args = ap.parse_args()
 
@@ -107,12 +113,21 @@ def main() -> int:
         "schema": 1,
         "generated_utc": _dt.datetime.now(_dt.timezone.utc).isoformat(),
         "product": "locano_probe",
-        "build_version": "1.0.0",
+        "build_version": "1.1.0",
         "protocol_version": 1,
         "configuration": args.configuration,
         "architecture": "x64",
         "source_commit": commit,
         "source_commit_in_cmake": commit_from_cmake,
+        "target_llama_commit": args.target_llama_commit,
+        "verification": args.verify_result,
+        "tests": args.tests,
+        "known_limitations": (
+            "Windows x64 only; the proxy is a binary DLL tied to a specific "
+            "llama.cpp/GGML export and ABI set (target commit recorded above) and is "
+            "not guaranteed compatible with every llama.cpp version. Use a supported "
+            "runtime and restore the original ggml-base.dll if the proxy fails to load."
+        ),
         "generator": {
             "python": platform.python_version(),
             "platform": platform.platform(),

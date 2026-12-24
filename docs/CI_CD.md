@@ -6,7 +6,7 @@ names, package contents, CPU/CUDA expectations, release procedure and troublesho
 
 > **Current state:** the repository was prepared before its first commit/tag. No Git
 > tag or GitHub Release has been published by these workflows yet. The first planned
-> release is tag `v1.0.0` (see [`docs/RELEASE_PREPARATION.md`](RELEASE_PREPARATION.md)).
+> release is tag `v1.1.0` (see [`docs/RELEASE_PREPARATION.md`](RELEASE_PREPARATION.md)).
 
 ## 1. Design principles
 
@@ -36,6 +36,7 @@ names, package contents, CPU/CUDA expectations, release procedure and troublesho
 | --- | --- | --- | --- |
 | **CI** | `.github/workflows/ci.yml` | Pull requests to `main`, pushes to `main`, manual `workflow_dispatch` | No |
 | **Build** | `.github/workflows/build.yml` | Called by CI/Release via `workflow_call`; manual `workflow_dispatch` | No |
+| **Native Probe** | `.github/workflows/build_native_probe.yml` | Manual `workflow_dispatch`; called by `release.yml` on a `v*` tag. Builds, tests and verifies the DLL, then assembles the user-facing package (ZIP, `ggml-base.dll`, manifest, checksums). | No (attached to the release by `release.yml`) |
 | **Release** | `.github/workflows/release.yml` | Pushes of tags matching `v*`; manual `workflow_dispatch` | Only on a `vX.Y.Z` tag push or manual run with `publish=true` |
 
 All workflows declare top-level `permissions: contents: read`. Only the `publish` job in
@@ -108,7 +109,7 @@ selected package job succeeds; a partial/failed matrix produces no release asset
 Triggers:
 
 - **Push of a tag matching `v*`.** The tag is validated as `vMAJOR.MINOR.PATCH`
-  (`v1.0.0`, `v1.2.3`, etc.; no leading zeros, no suffixes). Invalid tags fail in
+  (`v1.1.0`, `v1.2.3`, etc.; no leading zeros, no suffixes). Invalid tags fail in
   `prepare` before any build or publish.
 - **`workflow_dispatch`** with inputs `tag` (required), `publish` (default `false`),
   `run_tests` (default `true`) and `run_smoke` (default `true`). The tag must already
@@ -137,7 +138,7 @@ Jobs:
      `scripts/build/generate_release_notes.py`;
    - checks again that the release does not exist;
    - creates the GitHub Release with `gh release create --verify-tag`, title
-     **`Locano vX.Y.Z`** (for example `Locano v1.0.0`), notes from
+     **`Locano vX.Y.Z`** (for example `Locano v1.1.0`), notes from
      `release-notes.md`, `--latest` (stable releases), and uploads every file from
      `release-assets/`;
    - verifies the published release asset count and prints tag/title/assets.
@@ -260,21 +261,21 @@ The wrapper delegates to the Python scripts:
 # Equivalent direct commands
 .venv\Scripts\python.exe scripts\build\build_windows.py --variant portable --output-dir release
 .venv\Scripts\python.exe scripts\build\validate_artifacts.py --variant portable `
-  --artifact release\Locano-1.0.0-Windows-x64-Portable.zip --version 1.0.0 --run-smoke
+  --artifact release\Locano-1.1.0-Windows-x64-Portable.zip --version 1.1.0 --run-smoke
 
 # Build the bundle once, then package/validate both variants
 .venv\Scripts\python.exe scripts\build\build_windows.py --bundle-only
 .venv\Scripts\python.exe scripts\build\build_windows.py --package-only --variant portable `
-  --bundle-dir dist\LocanoAIStudio --version 1.0.0 --output-dir release
+  --bundle-dir dist\LocanoAIStudio --version 1.1.0 --output-dir release
 .venv\Scripts\python.exe scripts\build\build_windows.py --package-only --variant installer `
-  --bundle-dir dist\LocanoAIStudio --version 1.0.0 --output-dir release
+  --bundle-dir dist\LocanoAIStudio --version 1.1.0 --output-dir release
 .venv\Scripts\python.exe scripts\build\validate_artifacts.py --variant installer `
-  --artifact release\Locano-1.0.0-Windows-x64-Installer.exe --version 1.0.0 --run-smoke
+  --artifact release\Locano-1.1.0-Windows-x64-Installer.exe --version 1.1.0 --run-smoke
 
 # Checksums and release notes
 .venv\Scripts\python.exe scripts\build\generate_checksums.py --dir release
 .venv\Scripts\python.exe scripts\build\generate_checksums.py --dir release --check release\SHA256SUMS.txt
-.venv\Scripts\python.exe scripts\build\generate_release_notes.py --version 1.0.0 --tag v1.0.0 `
+.venv\Scripts\python.exe scripts\build\generate_release_notes.py --version 1.1.0 --tag v1.1.0 `
   --assets-dir release --manifest release\ARTIFACTS.md --output release-notes.md
 ```
 
@@ -405,7 +406,7 @@ checksums the assets, generates notes and publishes the release titled
 
 Actions → **Release** → **Run workflow**:
 
-- `tag`: an existing tag, e.g. `v1.0.0` (push the tag first).
+- `tag`: an existing tag, e.g. `v1.1.0` (push the tag first).
 - `publish`: leave **unchecked** for a build-only dry run; check it only to publish.
 - `run_tests` / `run_smoke`: keep enabled unless doing a quick dry run.
 

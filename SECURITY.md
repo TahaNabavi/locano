@@ -10,10 +10,10 @@ project securely.
 
 | Version | Supported |
 | --- | --- |
-| 1.0.x (the 1.0 release line, starting with the planned first public release v1.0.0) | Yes — security fixes target the latest 1.0.x release once published |
+| 1.0.x (the 1.0 release line, starting with the planned first public release v1.1.0) | Yes — security fixes target the latest 1.0.x release once published |
 | Earlier versions or unversioned development snapshots | No — no earlier public releases exist; unreleased snapshots are unsupported |
 
-No public release has been tagged at the time this policy was prepared; v1.0.0 is the
+No public release has been tagged at the time this policy was prepared; v1.1.0 is the
 first planned release. When a security fix is released, the changelog will describe the
 impact and the fixed version. Always use the latest available release or the current
 `main` branch.

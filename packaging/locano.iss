@@ -5,10 +5,10 @@
 ; below allow a manual test compile from the repository root.
 
 #ifndef LocanoVersion
-  #define LocanoVersion "1.0.0"
+  #define LocanoVersion "1.1.0"
 #endif
 #ifndef LocanoVersion4
-  #define LocanoVersion4 "1.0.0.0"
+  #define LocanoVersion4 "1.1.0.0"
 #endif
 #ifndef LocanoSourceDir
   #define LocanoSourceDir "..\dist\LocanoAIStudio"

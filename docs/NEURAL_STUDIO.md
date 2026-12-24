@@ -171,7 +171,7 @@ The page is registered in:
 - Existing `tests/test_gguf.py` and `tests/test_inference.py` extended to cover
   tensor layout, `expert_used_count`, `feed_forward_lengths`, logprobs and
   token_ids events.
-- Full suite: `python -m pytest -q` (244 baseline + new tests). UI smoke:
+- Full suite: `python -m pytest -q` (359 tests). UI smoke:
   `python -m local_ai_studio --smoke-test --smoke-out <dir>`.
 
 ## Remaining work / limitations

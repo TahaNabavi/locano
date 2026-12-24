@@ -3,15 +3,15 @@
   <h1>Locano</h1>
   <p><strong>Your Local AI Manager</strong></p>
   <p>A modern desktop application for managing, running, and interacting with local AI models.</p>
-  <p>Windows 10/11 x64 · Python 3.11+ · Version 1.0.0 · MIT License</p>
+  <p>Windows 10/11 x64 · Python 3.11+ · Version 1.1.0 · MIT License</p>
 </div>
 
 ![Locano — Your Local AI Manager](docs/images/banner.webp)
 
-> **Naming note (v1.0.0)**
+> **Naming note (v1.1.0)**
 > Locano is the project name; the Windows application is **Locano AI Studio**. The
 > window title, sidebar, tray menu, setup wizard and CLI output (`Locano AI Studio
-> 1.0.0`) use that name, and the packaged executable is `LocanoAIStudio.exe` in
+> 1.1.0`) use that name, and the packaged executable is `LocanoAIStudio.exe` in
 > `dist\LocanoAIStudio\`. Some internal identifiers keep the original working name for
 > compatibility: the Python package is `local_ai_studio`, the default data directory is
 > `%APPDATA%\LocalAIStudio`, and environment variables are prefixed `LOCAL_AI_STUDIO_`.
@@ -92,7 +92,7 @@ header instead of being guessed.
 
 ## Screenshots
 
-The screenshots below were captured from the real v1.0.0 application with its built-in
+The screenshots below were captured from the real v1.1.0 application with its built-in
 `--smoke-test` capture on Windows 11 (fresh data directory, real `llama-server`
 detection, and one Qwen2.5-1.5B-Instruct Q4_K_M model in `C:\AI\models`). They show the
 current Locano AI Studio build. Provenance, capture instructions and optional screenshots
@@ -159,7 +159,7 @@ Key design points:
 
 ```text
 local_ai_studio/   application package (services, UI, storage, backends)
-tests/             pytest suite (244 tests) with isolated temp data directories
+tests/             pytest suite (359 tests) with isolated temp data directories
 tools/             developer scripts (icon generator, checks, diagnostics)
 packaging/         PyInstaller spec, Inno Setup script, version resource, package README, build.ps1
 scripts/build/     CI/build/release scripts (build, validation, checksums, release notes)
@@ -203,6 +203,43 @@ and mirrored in [`pyproject.toml`](pyproject.toml).
 The Python dependencies in `requirements.txt` include PySide6, which is a large
 download; the model files themselves are not included in this repository.
 
+## Project status
+
+Locano AI Studio v1.1.0 is feature-complete for local model management, download,
+chat, playback and server management on Windows x64. The core application and its
+packaged build have been verified on a real Windows 11 desktop.
+
+The optional **Locano Probe** (a native GGML proxy DLL for real-time tensor capture)
+is verified against a compatible llama.cpp runtime and distributed separately through
+GitHub Releases — see [Optional Locano Probe installation](#optional-locano-probe-installation).
+
+**Neural Studio** (model architecture inspection and live-inference visualization)
+is under active development. The GGUF architecture, component tree, 3D graph, live
+inference metrics, token inspector and real tensor events work, but several panels
+— attention matrices, hidden activations and live MoE routing — are not exposed by
+llama.cpp's standard HTTP API and are intentionally reported as unavailable. See
+[Neural Studio development status](#neural-studio-development-status).
+
+### Verified capabilities (real Windows desktop)
+
+- Native DLL proxy loading, original GGML DLL forwarding, named-pipe IPC, Hello/HelloAck
+  handshake, probe diagnostics, process-identity verification
+- CPU and CUDA tensor capture, capture enabled/disabled, payload validation,
+  rate limiting, queue overflow handling, bounded UI event history
+- Event delivery from Python to Qt and Neural Studio, capture counters and status
+  reporting, server restart and reconnection, settings persistence, asynchronous
+  capture controls
+
+### Limitations
+
+- Some Neural Studio visualizations are incomplete. Architecture Explorer and the
+  3D architecture visualization are not yet production-ready.
+- Attention matrices are not guaranteed to be available through the standard
+  llama.cpp inference path.
+- MoE routing requires an actual MoE model and supported runtime instrumentation.
+- Captured tensor payloads may be partial because of configured size limits.
+- Current verified GPU support is Windows x64 with a compatible llama.cpp runtime.
+
 ## Installation
 
 ### Option A — run from source (recommended for development)
@@ -233,8 +270,8 @@ a version tag, the GitHub Release contains validated Windows x64 packages and ch
 
 | File | Description |
 | --- | --- |
-| `Locano-1.0.0-Windows-x64-Portable.zip` | Standalone portable package: extract the whole archive to a writable folder and run `LocanoAIStudio.exe`. Keep the `_internal` folder beside the executable. |
-| `Locano-1.0.0-Windows-x64-Installer.exe` | Per-user Inno Setup installer with Start Menu shortcuts, optional desktop shortcut, standard uninstaller and the same application files. |
+| `Locano-1.1.0-Windows-x64-Portable.zip` | Standalone portable package: extract the whole archive to a writable folder and run `LocanoAIStudio.exe`. Keep the `_internal` folder beside the executable. |
+| `Locano-1.1.0-Windows-x64-Installer.exe` | Per-user Inno Setup installer with Start Menu shortcuts, optional desktop shortcut, standard uninstaller and the same application files. |
 | `SHA256SUMS.txt` | SHA-256 checksums for every release package. Verify downloads before running. |
 | `ARTIFACTS.md` | Artifact manifest: files, types, sizes, SHA-256 hashes and package details. |
 
@@ -301,6 +338,52 @@ pipeline and release steps.
 - Or set `LOCAL_AI_STUDIO_PORTABLE=<folder>` to use `<folder>\data` explicitly.
 
 `LOCAL_AI_STUDIO_HOME` takes precedence over portable mode when both are set.
+
+## Optional Locano Probe installation
+
+The Locano Probe is an optional native DLL that sits between `llama-server` and the
+original `ggml-base.dll` to capture real GGML tensor payloads during inference. It is
+**not required** to run Locano — chat, playback, server management and model discovery
+all work without it. You only need it if you want to inspect runtime tensor events in
+Neural Studio.
+
+The Probe is distributed as a compiled Windows x64 package from GitHub Releases, so you
+do not need to compile C++ yourself:
+
+| Asset | Description |
+| --- | --- |
+| `Locano-Probe-Windows-x64.zip` | User package: the proxy DLL (named `ggml-base.dll`), build manifest, SHA-256 checksums and installation instructions. |
+| `Locano-Probe-SHA256.txt` | SHA-256 checksums for the package. Verify before installing. |
+| `locano_probe.pdb` (optional) | Debugging symbols for the proxy DLL. |
+
+### Installing the Probe
+
+1. Download `Locano-Probe-Windows-x64.zip` and `Locano-Probe-SHA256.txt` from the
+   [GitHub Releases](#release-download-links) page and verify the checksum.
+2. Extract the zip. Inside you will find `ggml-base.dll` (the Locano proxy), plus
+   `manifest.json`, `SHA256SUMS.txt` and `INSTALL.md`.
+3. Make an isolated copy of your llama.cpp runtime folder (the folder containing
+   `llama-server.exe` and `ggml-base.dll`). Never modify your only copy.
+4. In the copy, rename the original `ggml-base.dll` to `ggml-base-orig.dll`.
+5. Copy the downloaded `ggml-base.dll` (the Locano proxy) into the same folder.
+6. In Locano **Settings → Inference**, point the server executable at the isolated
+   copy's `llama-server.exe`.
+7. Start the server, open **Neural Studio**, enable **Capture tensors**, then run
+   inference. Real tensor events appear in the **Tensor Events** tab.
+
+To stop capturing, disable the toggle in Neural Studio. To restore the original
+runtime, delete the proxy `ggml-base.dll`, rename `ggml-base-orig.dll` back to
+`ggml-base.dll`, and point Locano back at your original runtime folder.
+
+The probe is a binary proxy tied to a specific GGML export/ABI set. Use a supported
+llama.cpp build; if the runtime is incompatible, restore the original DLL and use a
+supported build. Full steps, rollback and compatibility notes are in
+[`docs/PROBE_INSTALLATION.md`](docs/PROBE_INSTALLATION.md) and the DLL tutorial in
+[`docs/DLL_INSTALLATION.md`](docs/DLL_INSTALLATION.md).
+
+> Capture is disabled by default. Nothing is captured unless you explicitly enable it
+> in Neural Studio, and captured payloads may be partial because of the configured
+> size limit.
 
 ## Getting started
 
@@ -455,7 +538,7 @@ Default data directory: `%APPDATA%\LocalAIStudio` on Windows.
 | `QT_QPA_FONTDIR=C:\Windows\Fonts` | Font folder for accurate glyphs in offscreen rendering. |
 
 The environment variable names are historical identifiers from the package name and
-are intentionally left unchanged in v1.0.0.
+are intentionally left unchanged in v1.1.0.
 
 ## Privacy and local-first architecture
 
@@ -525,7 +608,7 @@ Where to get help: see [`SUPPORT.md`](SUPPORT.md). For security issues, follow
 ## Roadmap
 
 The following items are possible future work, not commitments or shipped features.
-Nothing in this list is available in v1.0.0 unless stated otherwise.
+Nothing in this list is available in v1.1.0 unless stated otherwise.
 
 - **Internal identifier alignment** — update the remaining internal identifiers (the
   Python package `local_ai_studio`, environment variables prefixed `LOCAL_AI_STUDIO_` and
@@ -542,6 +625,63 @@ Nothing in this list is available in v1.0.0 unless stated otherwise.
 - **Code signing** — Windows packages are unsigned; a code-signing certificate and
   SmartScreen reputation are not configured. CI/CD builds and tag-driven releases are
   automated with GitHub Actions (see [`docs/CI_CD.md`](docs/CI_CD.md)).
+
+## Neural Studio development status
+
+**Neural Studio is under development.** It is intentionally not presented as a
+finished or production-ready feature set.
+
+- **Verified:** GGUF architecture from real model bytes, component tree, 3D neural
+  graph, live inference metrics (TTFT, tok/s), token inspector, static MoE structure
+  from GGUF metadata, and real tensor events from the Locano Probe.
+- **Incomplete / experimental:** Architecture Explorer and the 3D architecture
+  visualization are not yet production-ready.
+- **Not available through the standard llama.cpp HTTP path:** attention matrices,
+  hidden activations and live MoE routing. These panels report "unsupported" honestly
+  and stay ready for a future backend; no data is fabricated.
+- **Model-dependent:** MoE routing requires an actual MoE model and supported runtime
+  instrumentation.
+
+Neural Studio remains usable — the capture toggle, Probe telemetry and all working
+inspection features stay available. A visible "Under Development" badge appears next to
+the Neural Studio entry in the sidebar, and a warning banner shows at the top of the
+Neural Studio page.
+
+## Documentation
+
+| Document | Purpose |
+| --- | --- |
+| [`docs/INSTALLATION.md`](docs/INSTALLATION.md) | User-friendly installation guide for Locano AI Studio (Windows, no C++ knowledge assumed). |
+| [`docs/PROBE_INSTALLATION.md`](docs/PROBE_INSTALLATION.md) | Ordinary-user guide to installing, verifying and rolling back the optional Locano Probe DLL. |
+| [`docs/DLL_INSTALLATION.md`](docs/DLL_INSTALLATION.md) | Step-by-step DLL install tutorial (back up, rename, install as `ggml-base.dll`, verify, restore). |
+| [`docs/NEURAL_STUDIO.md`](docs/NEURAL_STUDIO.md) | Neural Studio architecture, capability panels and limitations. |
+| [`native/README.md`](native/README.md) | Locano Probe native DLL architecture and build reference. |
+| [`PROBE_BUILD_AND_RUN.md`](PROBE_BUILD_AND_RUN.md) | Native Probe build and run instructions (development). |
+| [`docs/CI_CD.md`](docs/CI_CD.md) | CI/CD, packaging and release procedure. |
+| [`docs/RELEASE_PREPARATION.md`](docs/RELEASE_PREPARATION.md) | v1.1.0 release preparation checklist. |
+
+## Release download links
+
+Published from a versioned `v*` tag (for example `v1.1.0`) on the
+[GitHub Releases](https://github.com/TahaNabavi/locano/releases) page:
+
+| Asset | Description |
+| --- | --- |
+| `Locano-1.1.0-Windows-x64-Portable.zip` | Standalone portable app package (`LocanoAIStudio.exe` + `_internal\`). |
+| `Locano-1.1.0-Windows-x64-Installer.exe` | Per-user Inno Setup installer. |
+| `Locano-Probe-Windows-x64.zip` | Optional Locano Probe DLL package (`ggml-base.dll` + manifest + checksums + install instructions). |
+| `Locano-Probe-SHA256.txt` | SHA-256 checksums for the Probe package. |
+| `SHA256SUMS.txt` | SHA-256 checksums for the app packages. |
+
+> **Release status:** these assets are published from a versioned `v*` tag (for example
+> `v1.1.0`) through GitHub Actions. The repository snapshot was prepared before the
+> first tag/release, so none of the above files are downloadable yet. Publishing
+> requires the repository owner to create and push the tag (or dispatch the Release
+> workflow with `publish` enabled). Do not download probe DLLs from unverified sources.
+
+Verify every download against its checksum file before running or installing. No
+prebuilt binaries are committed to the repository; if no release is available yet,
+build locally with [`packaging\build.ps1`](packaging/build.ps1) or run from source.
 
 ## Limitations and notes
 
@@ -568,7 +708,7 @@ Nothing in this list is available in v1.0.0 unless stated otherwise.
   claiming GPU use.
 - **Windows-first.** The DPAPI secret store, tray behaviour, startup registry entry and
   packaging target Windows. Core code contains some non-Windows fallbacks, but other
-  platforms are not tested and are not supported for v1.0.0.
+  platforms are not tested and are not supported for v1.1.0.
 - **Non-loopback hosts** are allowed after confirmation, but `llama-server` has no
   built-in authentication; do not expose it to untrusted networks.
 - **Legacy internal identifiers.** The visible Windows app name is Locano AI Studio and
@@ -591,7 +731,7 @@ Nothing in this list is available in v1.0.0 unless stated otherwise.
 .venv\Scripts\python.exe -m pytest -q
 ```
 
-The suite currently contains **244 tests** and passed in full on Windows 11 with
+The suite currently contains **359 tests** and passed in full on Windows 11 with
 Python 3.12.10 during repository preparation. It covers:
 
 - settings validation, per-field fallback, atomic persistence and reset;
@@ -616,7 +756,7 @@ PySide6 6.12.1, an NVIDIA GeForce RTX 3050 6 GB Laptop GPU (NVML), llama.cpp
 model: backend probe, model discovery, real server start/health/GPU offload, streaming
 chat, persisted conversations, metrics and the packaged `LocanoAIStudio.exe` smoke test.
 The current test suite was re-run on the same machine during repository preparation
-(244 passed).
+(359 passed).
 
 ### Developer scripts
 

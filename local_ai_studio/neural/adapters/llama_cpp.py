@@ -50,6 +50,6 @@ class LlamaCppAdapter:
         return InferenceObserver(self.hub, kind=kind, model=model)
 
     def runtime_merger(self, architecture: ArchitectureMetadata | None = None) -> Any:
-        from ..neural.architecture import RuntimeTelemetryMerger
+        from ..architecture import RuntimeTelemetryMerger
         arch = architecture or self.build_architecture()
         return RuntimeTelemetryMerger(arch)

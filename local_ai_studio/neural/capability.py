@@ -403,10 +403,24 @@ class NeuralStudioCapabilities:
             return report
         probe = CapabilityProbe(self.base_url, backend_id="llama_cpp")
         report = probe.probe(timeout=timeout)
+        # Preserve static GGUF capabilities when the live probe cannot confirm
+        # them (server not running, /props unreachable, etc.). GGUF evidence on
+        # disk is authoritative for architecture/tensor layout regardless of
+        # whether llama-server is currently reachable.
+        static_flag_names = ("architecture_metadata", "tensor_layout")
+        gguf_flags = {
+            name: bool(getattr(self.flags, name, False)) for name in static_flag_names
+        }
         # Merge GGUF details over server details where GGUF is more authoritative.
         for key, detail in self.details.items():
-            if key not in report.details:
+            existing = report.details.get(key)
+            if existing is None:
                 report.details[key] = detail
+            elif key in ("architecture_metadata", "tensor_layout", "moe_architecture") and detail.source == "gguf":
+                report.details[key] = detail
+        for name, enabled in gguf_flags.items():
+            if enabled:
+                setattr(report.flags, name, True)
         self.flags = report.flags
         self.details = report.details
         self.errors = dict(report.errors)

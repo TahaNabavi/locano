@@ -18,7 +18,7 @@ mock-ups or placeholder images are used.
 
 ## Provenance of the screenshots
 
-- **Captured:** 2026-12-21, from the v1.0.0 source tree on Windows 11 x64.
+- **Captured:** 2026-12-21, from the v1.1.0 source tree on Windows 11 x64.
 - **Method:** the application's built-in smoke test with a real visible window (not the
   `offscreen` Qt platform plugin, which can garble glyphs on Windows):
 

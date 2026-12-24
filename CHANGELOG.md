@@ -6,11 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 > The repository had no commits, tags or previous releases when this changelog was
-> prepared. Version `1.0.0` is the version declared in `pyproject.toml`,
+> prepared. Version `1.1.0` is the version declared in `pyproject.toml`,
 > `local_ai_studio/__init__.py` and the Windows version resource. The release date is
-> left as **Unreleased** until the owner approves and tags `v1.0.0`.
+> left as **Unreleased** until the owner approves and tags `v1.1.0`.
 
-## [1.0.0] - Unreleased
+## [1.1.0] - Unreleased
 
 ### Added
 
@@ -57,7 +57,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   secrets and user data from packages, generates and verifies `SHA256SUMS.txt`, produces
   `ARTIFACTS.md` and release notes, and publishes a release without overwriting an
   existing one. CPU and CUDA use the same package because llama.cpp remains user-supplied.
-- **Tests and developer tools** — 244 pytest tests (including an offscreen UI smoke test),
+- **Tests and developer tools** — 359 pytest tests (including an offscreen UI smoke test),
   icon generator and icon-reference checker, end-to-end backend and UI integration
   scripts, and a UI diagnostics helper.
 - **Public repository documentation** — Locano README, this changelog, contributing,
@@ -70,7 +70,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   *Your Local AI Manager*, reusing the existing Locano icon and banner artwork.
 - Renamed the visible Windows application from “Local AI Studio” to **Locano AI Studio**:
   window title, sidebar, setup wizard, tray menu, dialogs, autostart message, CLI output
-  (`Locano AI Studio 1.0.0`), packaged smoke-test report, default performance CSV filename
+  (`Locano AI Studio 1.1.0`), packaged smoke-test report, default performance CSV filename
   and HTTP User-Agent all use the new name.
 - Renamed the packaged Windows executable and bundle folder from `LocalAIStudio.exe` /
   `dist\LocalAIStudio\` to `LocanoAIStudio.exe` / `dist\LocanoAIStudio\`, and updated the
@@ -79,7 +79,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   decision.
 - Kept the existing `local_ai_studio` Python package, `%APPDATA%\LocalAIStudio` data
   directory, `LOCAL_AI_STUDIO_*` environment variables, DPAPI entropy value, logger names
-  and startup registry value name for v1.0.0 compatibility.
+  and startup registry value name for v1.1.0 compatibility.
 - Replaced the personal absolute development path in `tools/diag_ui.py` with the system
   temporary directory (still overridable with `DIAG_OUT`).
 - Fixed `tools/check_icons.py` so it inspects only actual icon-name arguments instead of
@@ -103,4 +103,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Log output passes through a redaction filter that masks Bearer tokens, Hugging Face
   tokens and API-key-like strings.
 
-[1.0.0]: https://github.com/TahaNabavi/locano/releases/tag/v1.0.0
+[1.1.0]: https://github.com/TahaNabavi/locano/releases/tag/v1.1.0

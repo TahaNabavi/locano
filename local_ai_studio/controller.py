@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -37,11 +38,30 @@ from .data.repositories import (
 )
 from .data.secrets import SecretStore
 from .inference.client import InferenceClient
+from .neural.architecture_service import ArchitectureService
 from .neural.events import InferenceEventHub
+from .probe.manager import (
+    CAPTURE_DISABLED,
+    CAPTURING_TENSORS,
+    CAPTURE_ENABLED,
+    CONNECTING,
+    DISCONNECTED,
+    HANDSHAKE_COMPLETED,
+    HANDSHAKE_WAITING,
+    PIPE_CONNECTED,
+    PROBE_READY,
+    ProbeIntegrationManager,
+)
 from .services.downloads import DownloadManager
 from .services.huggingface import HuggingFaceClient
 from .services.models import LibrarySnapshot, ModelEntry, ModelLibraryService
-from .services.server import ServerManager, ServerFacts
+from .services.server import (
+    STATE_ERROR,
+    STATE_RUNNING,
+    STATE_STOPPED,
+    ServerFacts,
+    ServerManager,
+)
 from .services.system import SystemMonitor
 from .workers import TaskRunner
 
@@ -91,6 +111,18 @@ class AppContext(QObject):
     downloads_changed = Signal()
     metrics_changed = Signal()
 
+    # ---- Locano Probe signals ------------------------------------------------
+    probe_state_changed = Signal(str)        # new probe state string
+    probe_log_message = Signal(object)       # structured log dict
+    probe_diagnostics_received = Signal(object)
+    probe_capture_status_received = Signal(object)
+    probe_counters_updated = Signal(object)
+    # (requested_enabled, ok, message) after an async capture toggle completes.
+    probe_capture_finished = Signal(bool, bool, str)
+    probe_tensor_event_received = Signal(object)
+    probe_error = Signal(str, str)           # (component, message)
+    probe_disconnected = Signal(str)         # reason
+
     def __init__(self, store: SettingsStore, db: Database, secrets: SecretStore, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self.store = store
@@ -116,6 +148,8 @@ class AppContext(QObject):
         self._scanning = False
         self._scan_again = False
         self._probe_seq = 0
+        self._probe_capture_lock = threading.Lock()
+        self._probe_capture_busy = False
 
         self.server = ServerManager(self.backend, parent=self)
         self.downloads = DownloadManager(
@@ -141,6 +175,28 @@ class AppContext(QObject):
         # Neural Studio event hub: central bus for inference lifecycle events.
         # Pages subscribe here; runners feed it via their observer hook.
         self.neural_hub = InferenceEventHub(parent=self)
+        # Cached GGUF architecture loader (independent of llama-server state).
+        self.architecture_service = ArchitectureService()
+
+        # ---- Locano Probe integration ---------------------------------------
+        self.probe = ProbeIntegrationManager(parent=self)
+        # Forward probe signals to the app context so pages can subscribe.
+        self.probe.state_changed.connect(self.probe_state_changed.emit)
+        self.probe.log_message.connect(self.probe_log_message.emit)
+        self.probe.diagnostics_received.connect(self.probe_diagnostics_received.emit)
+        self.probe.capture_status_received.connect(self.probe_capture_status_received.emit)
+        self.probe.counters_updated.connect(self.probe_counters_updated.emit)
+        self.probe.tensor_event_received.connect(self.probe_tensor_event_received.emit)
+        self.probe.error.connect(self.probe_error.emit)
+        self.probe.disconnected.connect(self.probe_disconnected.emit)
+
+        # Track the llama-server process so the probe can connect/disconnect.
+        self.probe.set_server_lifecycle(
+            get_pid=self._server_pid,
+        )
+
+        # Wire server lifecycle to probe connection management.
+        self.server.state_changed.connect(self._on_probe_server_state_changed)
 
         # current metrics session (persisted to SQLite as it runs)
         self.metric_session_id = "ms_" + time.strftime("%Y%m%d-%H%M%S") + "_" + uuid.uuid4().hex[:6]
@@ -462,7 +518,18 @@ class AppContext(QObject):
     def restart_server(self) -> None:
         if self.server.state not in ("running",):
             raise BackendError("The server is not running.")
-        self.server.restart()
+        entry = self.loaded_entry or self.last_loaded_entry
+        if entry is None or not Path(entry.path).is_file():
+            raise BackendError("There is no model loaded to restart. Load a model first.")
+        caps = self.capabilities
+        if caps is None or not caps.ok:
+            raise BackendNotConfiguredError(
+                "llama-server has not been validated yet. Open Settings \u2192 Inference and validate the backend."
+            )
+        # Restart with the current settings (the tooltip promises "current
+        # model and settings"); ServerManager.restart() without arguments
+        # would reuse the runtime from the previous start.
+        self.server.restart(self.runtime_for(entry), caps)
 
     def start_last_model(self) -> None:
         entry = self.last_loaded_entry
@@ -520,6 +587,120 @@ class AppContext(QObject):
                     self.toast_requested.emit(str(exc), "error")
                     self.server_state_changed.emit(self.server.state)
             QTimer.singleShot(0, start_next)
+
+    # ------------------------------------------------------------------ probe lifecycle
+
+    def _on_probe_server_state_changed(self, state: str) -> None:
+        """React to llama-server state changes: connect probe on start, disconnect on stop."""
+        if self._shutting_down:
+            return
+        if state in (STATE_RUNNING,):
+            # Give the proxy DLL a moment to initialise its named pipe server.
+            self.probe.start()
+        elif state in (STATE_STOPPED, STATE_ERROR):
+            self.probe.stop()
+
+    def _on_probe_server_started(self, snapshot: ServerFacts) -> None:
+        """Kept for compatibility: probe connection is driven by state changes."""
+        # The actual probe connect happens in _on_probe_server_state_changed
+        # once the server reaches STATE_RUNNING.
+        pass
+
+    def _on_probe_server_stopped(self) -> None:
+        """Probe disconnection is handled by _on_probe_server_state_changed."""
+        pass
+
+    # ------------------------------------------------------------------ probe control
+
+    def probe_status(self) -> dict:
+        """Return a serialisable snapshot of probe/runtime state for the UI."""
+        return self.probe.get_status()
+
+    def probe_enable_capture(self) -> tuple[bool, str]:
+        """Opt-in: enable tensor capture via the native probe."""
+        if not self.server.is_active():
+            return False, "llama-server is not running."
+        result = self.probe.enable_capture(
+            capture_cpu=self.settings.probe.capture_cpu,
+            capture_cuda=self.settings.probe.capture_cuda,
+            max_tensor_bytes=self.settings.probe.max_tensor_bytes,
+            max_pending_events=self.settings.probe.max_pending_events,
+            max_tensors_per_second=self.settings.probe.max_tensors_per_second,
+        )
+        if result.success:
+            return True, "Tensor capture enabled."
+        return False, result.error_message or result.message or "Capture could not be enabled."
+
+    def probe_disable_capture(self) -> tuple[bool, str]:
+        """Disable tensor capture."""
+        result = self.probe.disable_capture()
+        if result.success:
+            return True, "Tensor capture disabled."
+        return False, result.error_message or result.message or "Capture could not be disabled."
+
+    def probe_request_capture(self, enabled: bool) -> tuple[bool, str]:
+        """Non-blocking capture opt-in/opt-out (pipe I/O on a worker thread).
+
+        Returns ``(accepted, error_message)``. Completion is reported via
+        :attr:`probe_capture_finished` once the native probe acknowledges.
+        """
+        with self._probe_capture_lock:
+            if self._probe_capture_busy:
+                return False, "A capture change is already in progress."
+            if enabled and not self.server.is_active():
+                return False, "llama-server is not running."
+            self._probe_capture_busy = True
+
+        if enabled:
+            ps = self.settings.probe
+            cfg = dict(
+                capture_cpu=ps.capture_cpu,
+                capture_cuda=ps.capture_cuda,
+                max_tensor_bytes=ps.max_tensor_bytes,
+                max_pending_events=ps.max_pending_events,
+                max_tensors_per_second=ps.max_tensors_per_second,
+            )
+        else:
+            cfg = {}
+
+        def work() -> None:
+            ok = False
+            message = ""
+            try:
+                if enabled:
+                    result = self.probe.enable_capture(**cfg)
+                    if result.success:
+                        ok, message = True, "Tensor capture enabled."
+                    else:
+                        message = (result.error_message or result.message
+                                   or "Capture could not be enabled.")
+                else:
+                    result = self.probe.disable_capture()
+                    if result.success:
+                        ok, message = True, "Tensor capture disabled."
+                    else:
+                        message = (result.error_message or result.message
+                                   or "Capture could not be disabled.")
+            except Exception as exc:  # pragma: no cover - defensive worker
+                log.warning("Capture toggle failed: %s", exc)
+                message = str(exc) or "Capture toggle failed."
+            finally:
+                with self._probe_capture_lock:
+                    self._probe_capture_busy = False
+            self.probe_capture_finished.emit(bool(enabled), bool(ok), message)
+
+        threading.Thread(
+            target=work, name="locano-probe-capture-toggle", daemon=True,
+        ).start()
+        return True, ""
+
+    def probe_request_diagnostics(self) -> None:
+        """Manually request probe diagnostics (best-effort)."""
+        try:
+            self.probe.request_diagnostics(timeout_ms=5000)
+        except Exception as exc:  # pragma: no cover - defensive
+            log.warning("Probe diagnostics request failed: %s", exc)
+
 
     # ------------------------------------------------------------------ settings
 
@@ -662,6 +843,10 @@ class AppContext(QObject):
             log.warning("Error stopping system monitor: %s", exc)
         try:
             self.tasks.shutdown(1200)
+        except Exception:
+            pass
+        try:
+            self.probe.stop()
         except Exception:
             pass
         try:

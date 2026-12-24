@@ -8,6 +8,7 @@ from __future__ import annotations
 import ctypes
 import ctypes.wintypes as wt
 import logging
+import os
 import struct
 import sys
 import threading
@@ -189,6 +190,7 @@ class _Connection:
         self.hello: Optional[ProbeHello] = None
         self.handshake_completed = False
         self.established = False
+        self.handshake_counted = False
         self.handshake_error: tuple[int, str] = (0, "")
         self.reader_thread: Optional[threading.Thread] = None
         self.disconnect_counted = False
@@ -215,6 +217,7 @@ class ProbeIPCClient:
         self._callback_lock = threading.Lock()
         self._callback: Optional[Callable[[LocanoTensorEvent], None]] = None
         self._connection: Optional[_Connection] = None
+        self._last_connection: Optional[_Connection] = None
         self._generation = 0
         self._last_capture_status: Optional[ProbeCaptureStatus] = None
         self._last_diagnostics: Optional[ProbeDiagnostics] = None
@@ -320,6 +323,14 @@ class ProbeIPCClient:
         with self._state_lock:
             return self._connection is conn and not conn.stop_event.is_set()
 
+    def _count_handshake_success(self, conn: _Connection) -> None:
+        """Count a successful handshake exactly once per connection."""
+        with self._state_lock:
+            if conn.handshake_counted:
+                return
+            conn.handshake_counted = True
+        self._inc_stats(connections_succeeded=1, handshakes_completed=1)
+
     # ------------------------------------------------------------------
     # Connection lifecycle
     # ------------------------------------------------------------------
@@ -343,8 +354,16 @@ class ProbeIPCClient:
         with self._state_lock:
             return self._connection.hello if self._connection else None
 
-    def connect(self, timeout_ms: Optional[int] = None) -> ConnectionResult:
-        """Open the pipe and complete the Hello/HelloAck handshake."""
+    def open_pipe(self, timeout_ms: Optional[int] = None) -> ConnectionResult:
+        """Open the named pipe and start the IPC reader thread.
+
+        Returns when the pipe handle is opened and the reader thread is running.
+        Does NOT wait for the Hello/HelloAck handshake. Use
+        :meth:`wait_for_handshake` to complete the handshake.
+
+        The returned :class:`ConnectionResult` has ``handshake_completed=False``
+        because the handshake has not yet occurred at this stage.
+        """
         timeout = self.timeout_ms if timeout_ms is None else timeout_ms
         if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout < 0:
             raise ValueError("timeout_ms must be a non-negative integer")
@@ -355,12 +374,49 @@ class ProbeIPCClient:
 
             with self._state_lock:
                 existing = self._connection
-                if existing is not None and existing.handshake_completed and not existing.stop_event.is_set():
+                existing_ready = bool(
+                    existing is not None
+                    and existing.handshake_completed
+                    and not existing.stop_event.is_set()
+                )
+                existing_hello = existing.hello if existing_ready else None
+            if existing_ready:
+                return ConnectionResult(
+                    success=True, pipe_name=self.pipe_name,
+                    handshake_completed=True, hello=existing_hello,
+                    elapsed_ms=(time.perf_counter() - t0) * 1000.0,
+                    already_connected=True,
+                )
+            if existing is not None and not existing.stop_event.is_set():
+                # Another caller just opened this pipe and its Hello/HelloAck
+                # handshake is still in flight. Wait for it instead of tearing
+                # it down (which would break concurrent connect() callers).
+                remaining_s = max(0.0, deadline - time.monotonic())
+                existing.handshake_event.wait(remaining_s)
+                with self._state_lock:
+                    ok = bool(
+                        self._connection is existing
+                        and existing.handshake_completed
+                        and not existing.stop_event.is_set()
+                    )
+                    hello = existing.hello if ok else None
+                    still_handshaking = bool(
+                        self._connection is existing
+                        and not existing.handshake_event.is_set()
+                    )
+                if ok:
                     return ConnectionResult(
                         success=True, pipe_name=self.pipe_name,
-                        handshake_completed=True, hello=existing.hello,
+                        handshake_completed=True, hello=hello,
                         elapsed_ms=(time.perf_counter() - t0) * 1000.0,
                         already_connected=True,
+                    )
+                if still_handshaking:
+                    msg = "timed out waiting for in-flight Hello/HelloAck handshake"
+                    self._record_error(ERROR_TIMEOUT, msg)
+                    return ConnectionResult(
+                        False, self.pipe_name, False, None, ERROR_TIMEOUT, msg,
+                        (time.perf_counter() - t0) * 1000.0,
                     )
             if existing is not None:
                 self.disconnect(graceful=False)
@@ -477,6 +533,7 @@ class ProbeIPCClient:
                     name=f"locano-ipc-reader-{conn.generation}", daemon=True,
                 )
                 self._connection = conn
+                self._last_connection = None
             try:
                 conn.reader_thread.start()
             except Exception as exc:
@@ -491,45 +548,132 @@ class ProbeIPCClient:
                     (time.perf_counter() - t0) * 1000.0,
                 )
 
-            remaining = max(0.0, deadline - time.monotonic())
-            got_event = conn.handshake_event.wait(remaining)
-            with self._state_lock:
-                success = (
-                    self._connection is conn and conn.handshake_completed
-                    and not conn.stop_event.is_set()
-                )
-                hello = conn.hello
-                herr = conn.handshake_error
-
-            if success:
-                self._inc_stats(connections_succeeded=1, handshakes_completed=1)
-                log.info(
-                    "Connected to locano_probe pipe=%s pid=%s probe=%s commit=%s",
-                    self.pipe_name, hello.pid if hello else "?",
-                    hello.probe_version if hello else "?",
-                    hello.source_commit if hello else "?",
-                )
-                return ConnectionResult(
-                    True, self.pipe_name, True, hello, 0, "",
-                    (time.perf_counter() - t0) * 1000.0,
-                )
-
-            self._inc_stats(handshake_failures=1)
-            if not got_event:
-                err = ERROR_TIMEOUT
-                msg = "timed out waiting for Hello/HelloAck handshake"
-            elif herr and herr[0]:
-                err, msg = herr[0], herr[1] or format_win32_error(herr[0])
-            else:
-                err = ERROR_BROKEN_PIPE
-                msg = "connection closed during handshake"
-            self._record_error(err, msg)
-            log.warning("IPC handshake failed (%s: %s)", err, msg)
-            self.disconnect(graceful=False)
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            log.info(
+                "Named pipe opened pipe=%s pid=%s",
+                self.pipe_name, os.getpid(),
+            )
+            # Pipe is open but handshake has not completed yet.
             return ConnectionResult(
-                False, self.pipe_name, False, hello, err, msg,
+                True, self.pipe_name, False, None, 0, "",
+                elapsed_ms,
+                already_connected=False,
+            )
+
+    def wait_for_handshake(
+        self, timeout_ms: Optional[int] = None, *, fresh_connection: bool = False,
+    ) -> ConnectionResult:
+        """Wait for the Hello/HelloAck handshake to complete.
+
+        Must be called after :meth:`open_pipe` succeeded. Blocks until the
+        reader thread receives MSG_HELLO and sends MSG_HELLO_ACK, or until the
+        timeout expires.
+
+        On success, the returned :class:`ConnectionResult` has
+        ``handshake_completed=True`` and includes the parsed ``hello``.
+        On failure, the connection is closed and the result carries the error.
+        """
+        timeout = self.timeout_ms if timeout_ms is None else timeout_ms
+        if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout < 0:
+            raise ValueError("timeout_ms must be a non-negative integer")
+
+        t0 = time.perf_counter()
+        deadline = t0 + (timeout / 1000.0)
+
+        with self._state_lock:
+            conn = self._connection
+            if conn is None:
+                # The reader may have already exited (for example on a
+                # protocol error) before wait_for_handshake was entered.
+                last = self._last_connection
+                if last is not None and last.handshake_error[0]:
+                    herr = last.handshake_error
+                    self._last_connection = None
+                    self._inc_stats(handshake_failures=1)
+                    self._record_error(herr[0], herr[1])
+                    return ConnectionResult(
+                        False, self.pipe_name, False, None, herr[0], herr[1],
+                        (time.perf_counter() - t0) * 1000.0,
+                    )
+                msg = "no open pipe connection; call open_pipe() first"
+                self._record_error(ERROR_NOT_CONNECTED, msg)
+                return ConnectionResult(
+                    False, self.pipe_name, False, None, ERROR_NOT_CONNECTED, msg,
+                    0.0,
+                )
+            already_handshaken = bool(conn.handshake_completed and not conn.stop_event.is_set())
+            hello = conn.hello if already_handshaken else None
+        if already_handshaken:
+            self._count_handshake_success(conn)
+            return ConnectionResult(
+                True, self.pipe_name, True, hello, 0, "",
+                (time.perf_counter() - t0) * 1000.0,
+                already_connected=not fresh_connection,
+            )
+
+        remaining = max(0.0, deadline - time.monotonic())
+        got_event = conn.handshake_event.wait(remaining)
+        with self._state_lock:
+            success = (
+                self._connection is conn and conn.handshake_completed
+                and not conn.stop_event.is_set()
+            )
+            hello = conn.hello
+            herr = conn.handshake_error
+
+        if success:
+            self._count_handshake_success(conn)
+            log.info(
+                "IPC handshake completed pipe=%s pid=%s probe=%s commit=%s",
+                self.pipe_name, hello.pid if hello else "?",
+                hello.probe_version if hello else "?",
+                hello.source_commit if hello else "?",
+            )
+            return ConnectionResult(
+                True, self.pipe_name, True, hello, 0, "",
                 (time.perf_counter() - t0) * 1000.0,
             )
+
+        self._inc_stats(handshake_failures=1)
+        if not got_event:
+            err = ERROR_TIMEOUT
+            msg = "timed out waiting for Hello/HelloAck handshake"
+        elif herr and herr[0]:
+            err, msg = herr[0], herr[1] or format_win32_error(herr[0])
+        else:
+            err = ERROR_BROKEN_PIPE
+            msg = "connection closed during handshake"
+        self._record_error(err, msg)
+        log.warning("IPC handshake failed (%s: %s)", err, msg)
+        self.disconnect(graceful=False)
+        return ConnectionResult(
+            False, self.pipe_name, False, hello, err, msg,
+            (time.perf_counter() - t0) * 1000.0,
+        )
+
+    def connect(self, timeout_ms: Optional[int] = None) -> ConnectionResult:
+        """Open the pipe and complete the Hello/HelloAck handshake.
+
+        Convenience wrapper around :meth:`open_pipe` followed by
+        :meth:`wait_for_handshake`. The timeout is split proportionally
+        between the two phases.
+        """
+        timeout = self.timeout_ms if timeout_ms is None else timeout_ms
+        if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout < 0:
+            raise ValueError("timeout_ms must be a non-negative integer")
+
+        # Split the timeout: 70% for pipe open, 30% for handshake.
+        pipe_timeout = max(100, int(timeout * 0.70))
+        handshake_timeout = max(100, timeout - pipe_timeout)
+
+        pipe_result = self.open_pipe(timeout_ms=pipe_timeout)
+        if not pipe_result.success or pipe_result.already_connected:
+            return pipe_result
+
+        handshake_result = self.wait_for_handshake(
+            timeout_ms=handshake_timeout, fresh_connection=True
+        )
+        return handshake_result
 
     def disconnect(self, graceful: bool = True, timeout_ms: Optional[int] = None) -> OperationResult:
         """Close the current connection, cancel pending I/O, join reader and cleanup."""
@@ -978,6 +1122,7 @@ class ProbeIPCClient:
                 conn.handshake_event.set()
             if self._connection is conn:
                 self._connection = None
+                self._last_connection = conn
             count_disconnect = conn.established and not conn.disconnect_counted
             if count_disconnect:
                 conn.disconnect_counted = True

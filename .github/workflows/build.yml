@@ -10,7 +10,7 @@ on:
   workflow_call:
     inputs:
       version:
-        description: "Plain version to build (for example 1.0.0). Empty uses the source version."
+        description: "Plain version to build (for example 1.1.0). Empty uses the source version."
         required: false
         type: string
         default: ""
@@ -42,7 +42,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Optional plain version (for example 1.0.0). Leave empty to use the source version."
+        description: "Optional plain version (for example 1.1.0). Leave empty to use the source version."
         required: false
         type: string
         default: ""
@@ -97,7 +97,7 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ inputs.ref || github.ref }}
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -143,7 +143,7 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ inputs.ref || github.ref }}
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -213,7 +213,7 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ inputs.ref || github.ref }}
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -314,7 +314,7 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ inputs.ref || github.ref }}
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5

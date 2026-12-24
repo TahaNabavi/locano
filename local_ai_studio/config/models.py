@@ -197,6 +197,30 @@ class ChatSettings(BaseModel):
         return v
 
 
+class ProbeSettings(BaseModel):
+    """Native Locano Probe / tensor capture settings.
+
+    Capture is opt-in: ``enabled`` defaults to ``False`` so no tensor data is
+    captured or sent over the named pipe unless the user explicitly turns it on.
+    """
+
+    enabled: bool = False
+    capture_cpu: bool = True
+    capture_cuda: bool = True
+    max_tensor_bytes: int = Field(default=4096, ge=0, le=4096)
+    max_pending_events: int = Field(default=1000, ge=1, le=10000)
+    max_tensors_per_second: int = Field(default=0, ge=0, le=1_000_000)
+
+    @field_validator("max_tensor_bytes")
+    @classmethod
+    def _validate_max_tensor_bytes(cls, v: int) -> int:
+        # 0 means metadata-only capture (no payload bytes); 1..4096 truncates
+        # each payload to that many bytes (native maximum is 4096).
+        if v < 0 or v > 4096:
+            raise ValueError("max_tensor_bytes must be 0..4096")
+        return v
+
+
 class AdvancedSettings(BaseModel):
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
 
@@ -209,6 +233,7 @@ class AppSettings(BaseModel):
     chat: ChatSettings = Field(default_factory=ChatSettings)
     performance: PerformanceSettings = Field(default_factory=PerformanceSettings)
     advanced: AdvancedSettings = Field(default_factory=AdvancedSettings)
+    probe: ProbeSettings = Field(default_factory=ProbeSettings)
 
     @property
     def accent_hex(self) -> str:

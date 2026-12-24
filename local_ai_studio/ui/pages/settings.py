@@ -797,6 +797,59 @@ class SettingsPage(QWidget):
             args_row,
         ))
         layout.addWidget(loading)
+
+        # ---- probe tensor capture configuration -----------------------------
+        probe = Card(
+            "Locano Probe · tensor capture",
+            "Configure real GGML tensor capture from the native probe. Capture is "
+            "opt-in and is enabled from the Neural Studio page; these values are "
+            "applied when you turn capture on.",
+            "activity", margins=(18, 14, 18, 16), spacing=10,
+        )
+        row, self.probe_cpu_toggle = self._toggle_row(
+            "Capture CPU tensors",
+            "Capture tensors computed on the CPU backend.",
+            self._on_probe_cpu_toggled,
+        )
+        self.probe_cpu_toggle.blockSignals(True)
+        self.probe_cpu_toggle.setChecked(bool(self.ctx.settings.probe.capture_cpu))
+        self.probe_cpu_toggle.blockSignals(False)
+        probe.body.addWidget(row)
+        row, self.probe_cuda_toggle = self._toggle_row(
+            "Capture CUDA tensors",
+            "Capture tensors computed on the CUDA backend.",
+            self._on_probe_cuda_toggled,
+        )
+        self.probe_cuda_toggle.blockSignals(True)
+        self.probe_cuda_toggle.setChecked(bool(self.ctx.settings.probe.capture_cuda))
+        self.probe_cuda_toggle.blockSignals(False)
+        probe.body.addWidget(row)
+        self.probe_max_bytes_spin = self._spin(0, 4096, 256, suffix=" bytes")
+        self.probe_max_bytes_spin.setValue(int(self.ctx.settings.probe.max_tensor_bytes))
+        self.probe_max_bytes_spin.valueChanged.connect(self._on_probe_max_bytes_changed)
+        probe.body.addWidget(self._field(
+            "Maximum tensor payload size",
+            "Captured payload is truncated to this many bytes per tensor "
+            "(maximum 4096). 0 captures tensor metadata only (no payload bytes).",
+            self.probe_max_bytes_spin,
+        ))
+        self.probe_max_pending_spin = self._spin(1, 10000, 100, suffix=" events")
+        self.probe_max_pending_spin.setValue(int(self.ctx.settings.probe.max_pending_events))
+        self.probe_max_pending_spin.valueChanged.connect(self._on_probe_max_pending_changed)
+        probe.body.addWidget(self._field(
+            "Maximum pending events",
+            "Bounded in-memory event queue; older events are dropped when full.",
+            self.probe_max_pending_spin,
+        ))
+        self.probe_max_tps_spin = self._spin(0, 1000000, 100, suffix=" tensors/s")
+        self.probe_max_tps_spin.setValue(int(self.ctx.settings.probe.max_tensors_per_second))
+        self.probe_max_tps_spin.valueChanged.connect(self._on_probe_max_tps_changed)
+        probe.body.addWidget(self._field(
+            "Maximum tensors per second",
+            "Rate limit for capture. 0 means no application-level rate limit.",
+            self.probe_max_tps_spin,
+        ))
+        layout.addWidget(probe)
         layout.addStretch(1)
 
     def _spin(self, minimum: int, maximum: int, step: int, *, suffix: str = "") -> QSpinBox:
@@ -959,6 +1012,33 @@ class SettingsPage(QWidget):
         if raw == self.ctx.settings.inference.extra_args:
             return
         self._apply("inference", lambda s: setattr(s.inference, "extra_args", raw))
+
+    # ---- probe capture configuration handlers ------------------------------
+
+    def _on_probe_cpu_toggled(self, checked: bool) -> None:
+        if self._loading:
+            return
+        self._apply("inference", lambda s: setattr(s.probe, "capture_cpu", bool(checked)))
+
+    def _on_probe_cuda_toggled(self, checked: bool) -> None:
+        if self._loading:
+            return
+        self._apply("inference", lambda s: setattr(s.probe, "capture_cuda", bool(checked)))
+
+    def _on_probe_max_bytes_changed(self, value: int) -> None:
+        if self._loading:
+            return
+        self._apply("inference", lambda s: setattr(s.probe, "max_tensor_bytes", int(value)))
+
+    def _on_probe_max_pending_changed(self, value: int) -> None:
+        if self._loading:
+            return
+        self._apply("inference", lambda s: setattr(s.probe, "max_pending_events", int(value)))
+
+    def _on_probe_max_tps_changed(self, value: int) -> None:
+        if self._loading:
+            return
+        self._apply("inference", lambda s: setattr(s.probe, "max_tensors_per_second", int(value)))
 
     # ================================================================== Chat
 
@@ -1420,6 +1500,14 @@ class SettingsPage(QWidget):
             self.retention_spin.setValue(int(perf.retention_minutes))
             self.gpu_monitor_toggle.setChecked(bool(perf.monitor_gpu))
             self._select_data(self.log_combo, s.advanced.log_level)
+            # Locano Probe / tensor capture settings
+            probe = s.probe
+            if hasattr(self, "probe_cpu_toggle"):
+                self.probe_cpu_toggle.setChecked(bool(probe.capture_cpu))
+                self.probe_cuda_toggle.setChecked(bool(probe.capture_cuda))
+                self.probe_max_bytes_spin.setValue(int(probe.max_tensor_bytes))
+                self.probe_max_pending_spin.setValue(int(probe.max_pending_events))
+                self.probe_max_tps_spin.setValue(int(probe.max_tensors_per_second))
             self.perf_note.setText(
                 f"Next sample: up to {perf.refresh_interval_s:.1f} s apart · up to {perf.retention_minutes} min kept in memory. "
                 "Pause and resume sampling from the Performance page."

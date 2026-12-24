@@ -87,6 +87,57 @@ FILE_TYPE_LABELS = {
     38: "MXFP4_MOE",
 }
 
+# llama.cpp `ggml_type` enum -> storage / quantization label.
+GGML_TYPE_LABELS = {
+    0: "F32",
+    1: "F16",
+    2: "Q4_0",
+    3: "Q4_1",
+    6: "Q5_0",
+    7: "Q5_1",
+    8: "Q8_0",
+    9: "Q8_1",
+    10: "Q2_K",
+    11: "Q3_K",
+    12: "Q4_K",
+    13: "Q5_K",
+    14: "Q6_K",
+    15: "Q8_K",
+    16: "IQ2_XXS",
+    17: "IQ2_XS",
+    18: "IQ3_XXS",
+    19: "IQ1_S",
+    20: "IQ4_NL",
+    21: "IQ3_S",
+    22: "IQ2_S",
+    23: "IQ4_XS",
+    24: "I8",
+    25: "I16",
+    26: "I32",
+    27: "I64",
+    28: "F64",
+    29: "IQ1_M",
+    30: "BF16",
+    34: "TQ1_0",
+    35: "TQ2_0",
+    39: "MXFP4",
+}
+
+_QUANTIZED_TYPE_PREFIXES = ("Q", "IQ", "TQ", "MXFP4")
+
+
+def ggml_type_label(ggml_type: int | None) -> str:
+    """Human-readable label for a GGML tensor type id (``unknown`` if absent)."""
+    if ggml_type is None:
+        return "unknown"
+    return GGML_TYPE_LABELS.get(int(ggml_type), f"GGML_TYPE_{int(ggml_type)}")
+
+
+def is_quantized_type_label(label: str) -> bool:
+    upper = (label or "").upper()
+    return upper.startswith(_QUANTIZED_TYPE_PREFIXES)
+
+
 ARCHITECTURE_LABELS = {
     "llama": "Llama",
     "qwen2": "Qwen2",
@@ -181,10 +232,35 @@ _INTERESTING_EXACT = {
 
 @dataclass(frozen=True)
 class TensorInfo:
-    """Descriptor of one GGUF tensor (name and GGML dimensions)."""
+    """Descriptor of one GGUF tensor (name, GGML dimensions and storage type)."""
 
     name: str
     dims: tuple[int, ...] = ()
+    ggml_type: int | None = None
+
+    @property
+    def type_label(self) -> str:
+        return ggml_type_label(self.ggml_type)
+
+    @property
+    def dtype(self) -> str:
+        return self.type_label
+
+    @property
+    def quantization(self) -> str:
+        label = self.type_label
+        if label == "unknown":
+            return "unknown"
+        if is_quantized_type_label(label):
+            return label
+        return f"unquantized ({label})"
+
+    @property
+    def elements(self) -> int:
+        total = 1
+        for dim in self.dims:
+            total *= int(dim)
+        return total
 
 
 @dataclass
@@ -647,13 +723,13 @@ def parse_gguf(path: str | os.PathLike[str], with_tensors: bool = True) -> GgufI
                         dim = cur.unpack("Q", 8)
                         dims.append(int(dim))
                         elements *= dim
-                    cur.unpack("I", 4)  # ggml type
+                    ggml_type = int(cur.unpack("I", 4))  # ggml type
                     cur.unpack("Q", 8)  # offset
                     if elements < 0 or elements > 10**15:
                         raise ModelFileError("GGUF tensor dimensions are implausible")
                     total_params += elements
                     if keep_name:
-                        tensors.append(TensorInfo(name=name, dims=tuple(dims)))
+                        tensors.append(TensorInfo(name=name, dims=tuple(dims), ggml_type=ggml_type))
                     else:
                         truncated = True
                 if total_params > 0:

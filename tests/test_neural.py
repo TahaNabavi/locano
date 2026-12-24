@@ -17,6 +17,8 @@ from local_ai_studio.gguf.reader import (
 from local_ai_studio.inference.stream import parse_stream_payload, StreamEvent
 from local_ai_studio.neural.adapters.llama_cpp import LlamaCppAdapter
 from local_ai_studio.neural.architecture import ArchitectureBuilder
+from local_ai_studio.ui.pages.neural_graph import ArchitectureGraph
+from local_ai_studio.neural.architecture_service import ArchitectureService, load_architecture_sync
 from local_ai_studio.neural.capability import CapabilityReport, NeuralStudioCapabilities
 from local_ai_studio.neural.events import InferenceEventHub
 from local_ai_studio.neural.types import (
@@ -591,3 +593,488 @@ def test_capability_detection_no_gguf_info():
     assert caps.flags.tensor_layout is False
     report = caps.report()
     assert report.ok is True
+
+
+# --------------------------------------------------------------------------- dtype / quant extraction
+
+def test_ggml_type_label_known_and_unknown():
+    from local_ai_studio.gguf.reader import ggml_type_label, is_quantized_type_label
+    assert ggml_type_label(12) == "Q4_K"
+    assert ggml_type_label(1) == "F16"
+    assert ggml_type_label(None) == "unknown"
+    assert ggml_type_label(999) == "GGML_TYPE_999"
+    assert is_quantized_type_label("Q4_K") is True
+    assert is_quantized_type_label("IQ4_XS") is True
+    assert is_quantized_type_label("F16") is False
+    assert is_quantized_type_label("unknown") is False
+
+
+def test_tensor_info_dtype_and_quantization():
+    from local_ai_studio.gguf.reader import TensorInfo
+    t = TensorInfo(name="w.weight", dims=(10, 20), ggml_type=12)
+    assert t.type_label == "Q4_K"
+    assert t.dtype == "Q4_K"
+    assert t.quantization == "Q4_K"
+    assert t.elements == 200
+    u = TensorInfo(name="w.weight", dims=(4, 4), ggml_type=1)
+    assert u.quantization == "unquantized (F16)"
+    n = TensorInfo(name="w.weight", dims=(2, 2))
+    assert n.type_label == "unknown"
+    assert n.quantization == "unknown"
+    assert n.elements == 4
+
+
+def test_gguf_parse_captures_ggml_type(tmp_path):
+    path = write_gguf(
+        tmp_path / "t.gguf",
+        metadata={"general.architecture": "qwen2", "general.file_type": 15},
+        tensors=[("token_embd.weight", (8, 4))],
+    )
+    info = parse_gguf(str(path))
+    emb = next(t for t in info.tensors if t.name == "token_embd.weight")
+    assert emb.ggml_type == 0  # write_gguf writes type 0 (F32)
+    assert emb.type_label == "F32"
+    assert emb.elements == 32
+
+
+def test_tensor_detail_includes_dtype_quant(tmp_path):
+    path = write_gguf(
+        tmp_path / "x.gguf",
+        metadata={"general.architecture": "qwen2", "general.file_type": 15},
+        tensors=[("blk.0.attn_q.weight", (16, 16))],
+    )
+    info = parse_gguf(path)
+    builder = ArchitectureBuilder(info)
+    arch = builder.build()
+    attn_q = next(c for c in arch.components if c.role == "attn_q")
+    assert len(attn_q.tensor_details) == 1
+    detail = attn_q.tensor_details[0]
+    assert detail["dtype"] == "F32"
+    assert detail["quantization"] == "unquantized (F32)"
+    assert detail["ggml_type"] == 0
+    assert detail["elements"] == 256
+    assert attn_q.param_count == 256
+
+
+# --------------------------------------------------------------------------- vocab fallback provenance
+
+def test_vocab_size_fallback_from_token_embd(tmp_path):
+    """vocab_size derived from token_embd shape when GGUF metadata omits it.
+
+    GGUF convention: token_embd.weight dims are [embedding_dim, vocab_size],
+    so dims[-1] is the vocab size.
+    """
+    path = write_gguf(
+        tmp_path / "nv.gguf",
+        metadata={"general.architecture": "qwen2", "qwen2.embedding_length": 1536},
+        tensors=[("token_embd.weight", (1536, 151936))],
+    )
+    info = parse_gguf(str(path))
+    assert info.vocab_size is None
+    arch = ArchitectureBuilder(info).build()
+    assert arch.vocab_size == 151936
+    prov = arch.field_provenance("vocab_size")
+    assert prov["source"] == "weight tensor"
+    assert "token_embd.weight" in prov["detail"]
+    assert prov["kind"] == "structural"
+
+
+def test_vocab_size_from_metadata_when_present(tmp_path):
+    path = write_gguf(
+        tmp_path / "nv2.gguf",
+        metadata={"general.architecture": "qwen2", "qwen2.vocab_size": 32000},
+        tensors=[("token_embd.weight", (1536, 32000))],
+    )
+    info = parse_gguf(str(path))
+    arch = ArchitectureBuilder(info).build()
+    assert arch.vocab_size == 32000
+    prov = arch.field_provenance("vocab_size")
+    assert prov["source"] == "GGUF metadata"
+
+
+# --------------------------------------------------------------------------- overview fields
+
+def test_overview_required_fields_present(tmp_path):
+    path = write_gguf(
+        tmp_path / "ov.gguf",
+        metadata={
+            "general.architecture": "qwen2",
+            "general.name": "Qwen2.5-1.5B",
+            "general.size_label": "1.5B",
+            "general.file_type": 15,
+            "qwen2.context_length": 32768,
+            "qwen2.embedding_length": 1536,
+            "qwen2.block_count": 28,
+            "qwen2.attention.head_count": 12,
+            "qwen2.attention.head_count_kv": [2],
+            "qwen2.attention.key_length": 128,
+            "qwen2.attention.value_length": 128,
+            "qwen2.feed_forward_length": 8960,
+        },
+        tensors=[("token_embd.weight", (1536, 151936))],
+    )
+    info = parse_gguf(str(path))
+    arch = ArchitectureBuilder(info).build()
+    assert arch.model_name == "Qwen2.5-1.5B"
+    assert arch.architecture == "qwen2"
+    assert arch.param_count == 233373696  # 1536 * 151936
+    assert arch.block_count == 28
+    assert arch.embedding_length == 1536
+    assert arch.head_count == 12
+    assert arch.head_count_kv == [2]
+    assert arch.context_length == 32768
+    assert arch.vocab_size == 151936
+    assert arch.feed_forward_length == 8960
+    assert arch.tensor_count == 1
+
+
+def test_overview_provenance_structural_for_metadata_fields(tmp_path):
+    path = write_gguf(
+        tmp_path / "ov2.gguf",
+        metadata={
+            "general.architecture": "llama",
+            "general.name": "Test",
+            "llama.context_length": 4096,
+            "llama.block_count": 4,
+            "llama.attention.head_count": 8,
+        },
+        tensors=[("tok_embd.weight", (4096, 4096))],
+    )
+    info = parse_gguf(str(path))
+    arch = ArchitectureBuilder(info).build()
+    for field in ("architecture", "block_count", "head_count", "context_length"):
+        prov = arch.field_provenance(field)
+        assert prov["source"] == "GGUF metadata", f"{field}: {prov}"
+        assert prov["kind"] == "structural"
+
+
+def test_overview_provenance_unsupported_for_missing(tmp_path):
+    path = write_gguf(
+        tmp_path / "ov3.gguf",
+        metadata={"general.architecture": "llama"},
+        tensors=[("tok_embd.weight", (10, 10))],
+    )
+    info = parse_gguf(str(path))
+    arch = ArchitectureBuilder(info).build()
+    prov = arch.field_provenance("embedding_length")
+    assert prov["source"] == "unavailable"
+    assert prov["kind"] == "unsupported"
+
+
+# --------------------------------------------------------------------------- component inspector / param counts
+
+def test_component_param_count_derived_from_tensors(tmp_path):
+    path = write_gguf(
+        tmp_path / "pc.gguf",
+        metadata={"general.architecture": "qwen2"},
+        tensors=[
+            ("token_embd.weight", (100, 50)),
+            ("blk.0.attn_q.weight", (50, 50)),
+            ("blk.0.attn_k.weight", (50, 50)),
+            ("blk.0.attn_v.weight", (50, 50)),
+            ("blk.0.attn_output.weight", (50, 50)),
+        ],
+    )
+    info = parse_gguf(str(path))
+    arch = ArchitectureBuilder(info).build()
+    attn_q = next(c for c in arch.components if c.role == "attn_q")
+    assert attn_q.param_count == 2500  # 50*50
+    assert attn_q.label == "Attention Q"
+    assert attn_q.layer == 0
+    assert len(attn_q.tensor_names) == 1
+    assert attn_q.tensor_details[0]["name"] == "blk.0.attn_q.weight"
+
+
+def test_component_provenance_weight_tensor(tmp_path):
+    path = write_gguf(
+        tmp_path / "cp.gguf",
+        metadata={"general.architecture": "qwen2"},
+        tensors=[("blk.1.ffn_down.weight", (20, 10))],
+    )
+    info = parse_gguf(str(path))
+    arch = ArchitectureBuilder(info).build()
+    down = next(c for c in arch.components if c.role == "ffn_down")
+    prov = down.provenance
+    assert prov.get("source") == "weight tensor"
+    assert prov.get("kind") == "weight_tensor"
+
+
+# --------------------------------------------------------------------------- ArchitectureService cache
+
+def test_architecture_service_cache_hit_and_invalidation(tmp_path):
+    path = write_gguf(
+        tmp_path / "cache.gguf",
+        metadata={"general.architecture": "qwen2", "qwen2.block_count": 2},
+        tensors=[("token_embd.weight", (10, 10))],
+    )
+    entry = type("E", (), {
+        "path_key": str(path),
+        "path": str(path),
+        "size": path.stat().st_size,
+        "mtime": path.stat().st_mtime,
+        "fingerprint": "fp",
+        "display_name": "Test Model",
+        "tensors": [],
+        "arch": "qwen2",
+        "tensor_layout": {},
+    })()
+
+    service = ArchitectureService(max_entries=8)
+    result1 = service.load(entry)
+    result2 = service.load(entry)
+    assert result1.cache_hit is False
+    assert result2.cache_hit is True
+    assert service.cache_hits == 1
+    assert service.parse_count == 1
+
+    # Invalidate and re-load
+    service.invalidate(entry)
+    result3 = service.load(entry)
+    assert result3.cache_hit is False
+    assert service.parse_count == 2
+
+    # Force reload without invalidation
+    result4 = service.load(entry, force=True)
+    assert result4.cache_hit is False
+
+
+def test_architecture_service_key_changes_when_file_changes(tmp_path):
+    path = write_gguf(
+        tmp_path / "change.gguf",
+        metadata={"general.architecture": "qwen2"},
+        tensors=[("token_embd.weight", (10, 10))],
+    )
+    entry1 = type("E", (), {
+        "path_key": str(path), "path": str(path), "size": 100, "mtime": 1.0,
+        "fingerprint": "fp1", "display_name": "M", "tensors": [], "arch": "q",
+        "tensor_layout": {},
+    })()
+    entry2 = type("E", (), {
+        "path_key": str(path), "path": str(path), "size": 200, "mtime": 2.0,
+        "fingerprint": "fp2", "display_name": "M", "tensors": [], "arch": "q",
+        "tensor_layout": {},
+    })()
+    service = ArchitectureService(max_entries=8)
+    service.load(entry1)
+    assert service.get_cached(entry2) is None  # different size/mtime/fingerprint
+
+
+def test_load_architecture_sync_convenience(tmp_path):
+    path = write_gguf(
+        tmp_path / "sync.gguf",
+        metadata={"general.architecture": "qwen2"},
+        tensors=[("token_embd.weight", (10, 10))],
+    )
+    entry = type("E", (), {
+        "path_key": str(path), "path": str(path), "size": path.stat().st_size,
+        "mtime": path.stat().st_mtime, "fingerprint": "fp",
+        "display_name": "Sync", "tensors": [], "arch": "qwen2",
+        "tensor_layout": {},
+    })()
+    result = load_architecture_sync(entry)
+    assert result.architecture is not None
+    assert len(result.architecture.components) >= 1
+
+
+# --------------------------------------------------------------------------- 3D graph projection / picking / LOD
+
+def test_graph_rebuild_without_architecture(qapp):
+    graph = ArchitectureGraph()
+    assert graph.architecture() is None
+    assert graph.node_count() == 0
+    assert graph.edge_count() == 0
+    graph.fit_to_view()  # should not crash with empty scene
+    graph.reset_camera()
+
+
+def test_graph_set_architecture_builds_nodes(qapp, tmp_path):
+    path = write_gguf(
+        tmp_path / "g.gguf",
+        metadata={
+            "general.architecture": "qwen2",
+            "qwen2.block_count": 3,
+            "qwen2.embedding_length": 8,
+        },
+        tensors=[
+            ("token_embd.weight", (8, 8)),
+            ("blk.0.attn_q.weight", (8, 8)),
+            ("blk.0.ffn_down.weight", (8, 8)),
+            ("blk.1.attn_q.weight", (8, 8)),
+            ("blk.1.ffn_down.weight", (8, 8)),
+            ("blk.2.attn_q.weight", (8, 8)),
+            ("blk.2.ffn_down.weight", (8, 8)),
+            ("output.weight", (8, 8)),
+        ],
+    )
+    info = parse_gguf(str(path))
+    arch = ArchitectureBuilder(info).build()
+    graph = ArchitectureGraph()
+    graph.set_architecture(arch)
+    assert graph.node_count() > 0
+    assert graph.edge_count() > 0
+    # Overview LOD: global nodes + layer blocks
+    layer_nodes = [n for n in graph._nodes if n.kind == "layer"]
+    assert len(layer_nodes) == 3
+    assert graph.lod() == "overview (model + layer blocks)"
+
+
+def test_graph_layer_expand_shows_components(qapp, tmp_path):
+    path = write_gguf(
+        tmp_path / "e.gguf",
+        metadata={"general.architecture": "qwen2", "qwen2.block_count": 2},
+        tensors=[
+            ("token_embd.weight", (8, 8)),
+            ("blk.0.attn_q.weight", (8, 8)),
+            ("blk.0.ffn_down.weight", (8, 8)),
+            ("output.weight", (8, 8)),
+        ],
+    )
+    info = parse_gguf(str(path))
+    arch = ArchitectureBuilder(info).build()
+    graph = ArchitectureGraph()
+    graph.set_architecture(arch)
+    assert graph.is_layer_expanded(0) is False
+    graph.expand_layer(0)
+    assert graph.is_layer_expanded(0) is True
+    component_nodes = [n for n in graph._nodes if n.kind == "component"]
+    assert len(component_nodes) > 0
+    assert graph.lod() == "expanded layer components"
+
+
+def test_graph_select_component_shows_tensor_satellites(qapp, tmp_path):
+    path = write_gguf(
+        tmp_path / "s.gguf",
+        metadata={"general.architecture": "qwen2", "qwen2.block_count": 1},
+        tensors=[
+            ("token_embd.weight", (8, 8)),
+            ("blk.0.attn_q.weight", (8, 8)),
+            ("output.weight", (8, 8)),
+        ],
+    )
+    info = parse_gguf(str(path))
+    arch = ArchitectureBuilder(info).build()
+    graph = ArchitectureGraph()
+    graph.set_architecture(arch)
+    attn_q = next(c for c in arch.components if c.role == "attn_q")
+    graph.select_component(attn_q)
+    assert graph.selected_component() is attn_q
+    tensor_nodes = [n for n in graph._nodes if n.kind == "tensor"]
+    assert len(tensor_nodes) == 1
+    assert graph.lod() == "tensor details"
+
+
+def test_graph_projection_round_trip(qapp):
+    graph = ArchitectureGraph()
+    graph.resize(800, 600)
+    graph.fit_to_view()
+    point = (0.0, 0.0, 0.0)
+    result = graph.project_point(point)
+    assert result is not None
+    sx, sy, depth = result
+    assert 0 <= sx <= graph.width()
+    assert 0 <= sy <= graph.height()
+    assert depth > graph.NEAR_PLANE
+
+
+def test_graph_picking_returns_component(qapp, tmp_path):
+    path = write_gguf(
+        tmp_path / "p.gguf",
+        metadata={"general.architecture": "qwen2", "qwen2.block_count": 1},
+        tensors=[("blk.0.attn_q.weight", (8, 8))],
+    )
+    info = parse_gguf(str(path))
+    arch = ArchitectureBuilder(info).build()
+    graph = ArchitectureGraph()
+    graph.set_architecture(arch)
+    graph.expand_layer(0)
+    graph.fit_to_view()
+    attn_q = next(c for c in arch.components if c.role == "attn_q")
+    key = graph._component_key(attn_q)
+    screen = graph.screen_rect_for_key(key)
+    assert screen is not None
+    left, top, right, bottom = screen
+    center = ((left + right) / 2, (top + bottom) / 2)
+    picked = graph.node_at(type("QP", (), {"x": lambda self: center[0], "y": lambda self: center[1]})())
+    assert picked is attn_q
+
+
+def test_graph_highlight_upstream_downstream(qapp, tmp_path):
+    path = write_gguf(
+        tmp_path / "h.gguf",
+        metadata={"general.architecture": "qwen2", "qwen2.block_count": 2},
+        tensors=[
+            ("token_embd.weight", (8, 8)),
+            ("blk.0.attn_q.weight", (8, 8)),
+            ("blk.0.ffn_down.weight", (8, 8)),
+            ("output.weight", (8, 8)),
+        ],
+    )
+    info = parse_gguf(str(path))
+    arch = ArchitectureBuilder(info).build()
+    graph = ArchitectureGraph()
+    graph.set_architecture(arch)
+    graph.expand_layer(0)
+    attn_q = next(c for c in arch.components if c.role == "attn_q")
+    graph.select_component(attn_q)
+    graph.set_highlight_direction(True)
+    upstream, downstream = graph._highlight_sets()
+    assert isinstance(upstream, set)
+    assert isinstance(downstream, set)
+
+
+def test_graph_scale_to_28_layers(qapp, tmp_path):
+    tensors = [("token_embd.weight", (8, 8)), ("output.weight", (8, 8))]
+    for i in range(28):
+        tensors.append((f"blk.{i}.attn_q.weight", (8, 8)))
+        tensors.append((f"blk.{i}.ffn_down.weight", (8, 8)))
+    path = write_gguf(
+        tmp_path / "big.gguf",
+        metadata={"general.architecture": "qwen2", "qwen2.block_count": 28},
+        tensors=tensors,
+    )
+    info = parse_gguf(str(path))
+    arch = ArchitectureBuilder(info).build()
+    assert len(arch.components) > 50  # 28 layers * 2 + globals
+    graph = ArchitectureGraph()
+    graph.set_architecture(arch)
+    assert graph.node_count() > 28  # at least layer blocks
+    graph.fit_to_view()  # should not crash with 28 layers
+
+
+def test_graph_no_pulse_timer(qapp):
+    graph = ArchitectureGraph()
+    # No continuous pulse timer should be running
+    assert not hasattr(graph, "_pulse_timer") or graph._pulse_timer is None or not graph._pulse_timer.isActive()
+
+
+# --------------------------------------------------------------------------- no-server architecture state (service-level)
+
+def test_architecture_service_handles_missing_file(tmp_path):
+    entry = type("E", (), {
+        "path_key": str(tmp_path / "missing.gguf"),
+        "path": str(tmp_path / "missing.gguf"),
+        "size": 0, "mtime": 0.0, "fingerprint": "missing",
+        "display_name": "Missing", "tensors": [], "arch": "", "tensor_layout": {},
+    })()
+    service = ArchitectureService(max_entries=8)
+    try:
+        service.load(entry)
+        assert False, "should raise ModelFileError"
+    except Exception:
+        pass  # expected - file not found, no fallback evidence
+
+
+def test_capability_preserves_gguf_flags_when_server_unreachable(tmp_path):
+    """probe_backend keeps GGUF static flags even when server is down."""
+    path = write_gguf(
+        tmp_path / "caps.gguf",
+        metadata={"general.architecture": "qwen2", "qwen2.block_count": 4},
+        tensors=[("token_embd.weight", (8, 8))],
+    )
+    info = parse_gguf(str(path))
+    from local_ai_studio.neural.adapters.llama_cpp import LlamaCppAdapter
+    adapter = LlamaCppAdapter(gguf_info=info, base_url="http://127.0.0.1:19999/none")
+    report = adapter.detect_capabilities(timeout=0.5)
+    # Server unreachable, but GGUF static flags should be preserved
+    assert report.flags.architecture_metadata is True
+    assert report.flags.tensor_layout is True

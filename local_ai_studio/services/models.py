@@ -31,6 +31,10 @@ log = logging.getLogger(__name__)
 
 _SKIP_DIR_NAMES = {".git", ".cache", "$RECYCLE.BIN", "System Volume Information", "node_modules"}
 _FINGERPRINT_CHUNK = 1024 * 1024
+# Version of the cached metadata blob in model_files.metadata_json. Bumping it
+# makes the scanner re-inspect old rows so new fields (per-tensor dtype/quant,
+# feed-forward, vocab, rope, expert counts) are populated.
+_METADATA_CACHE_VERSION = 2
 
 
 def make_path_key(path: str | Path) -> str:
@@ -54,11 +58,21 @@ class ModelEntry:
     quant_source: str = ""
     context_length: int | None = None
     embedding_length: int | None = None
+    feed_forward_length: int | None = None
+    feed_forward_lengths: list[int] = field(default_factory=list)
     block_count: int | None = None
     head_count: int | None = None
     head_count_kv: list[int] = field(default_factory=list)
     key_length: int | None = None
     value_length: int | None = None
+    rope_dimension_count: int | None = None
+    rope_freq_base: float | None = None
+    sliding_window: int | None = None
+    vocab_size: int | None = None
+    expert_count: int | None = None
+    expert_used_count: int | None = None
+    expert_shared_count: int | None = None
+    file_type: int | None = None
     split_no: int | None = None
     split_count: int | None = None
     tensor_params: int | None = None
@@ -117,13 +131,25 @@ class ModelEntry:
 
     def to_db_dict(self) -> dict[str, Any]:
         metadata = {
+            "cache_version": _METADATA_CACHE_VERSION,
             "gguf_version": self.gguf_version,
             "has_chat_template": self.has_chat_template,
             "tokenizer_model": self.tokenizer_model,
             "tensor_layout": self.tensor_layout,
             "tensor_count": self.tensor_count,
+            "feed_forward_length": self.feed_forward_length,
+            "feed_forward_lengths": list(self.feed_forward_lengths),
+            "rope_dimension_count": self.rope_dimension_count,
+            "rope_freq_base": self.rope_freq_base,
+            "sliding_window": self.sliding_window,
+            "vocab_size": self.vocab_size,
+            "expert_count": self.expert_count,
+            "expert_used_count": self.expert_used_count,
+            "expert_shared_count": self.expert_shared_count,
+            "file_type": self.file_type,
             "tensors": [
-                [str(t[0]), list(t[1])] for t in (self.tensors or [])
+                ([str(t[0]), list(t[1])] + ([t[2]] if len(t) > 2 and t[2] is not None else []))
+                for t in (self.tensors or [])
             ],
         }
         return {
@@ -165,22 +191,39 @@ class ModelEntry:
             if isinstance(item, (list, tuple)) and len(item) >= 2:
                 name = str(item[0])
                 dims = tuple(int(d) for d in item[1] if isinstance(d, (int, float)))
-                tensors.append(TensorInfo(name=name, dims=dims))
+                ggml_type: int | None = None
+                if len(item) >= 3 and isinstance(item[2], (int, float)) and not isinstance(item[2], bool):
+                    ggml_type = int(item[2])
+                tensors.append(TensorInfo(name=name, dims=dims, ggml_type=ggml_type))
         return GgufInfo(
             path=self.path,
             file_size=self.size,
             gguf_version=self.gguf_version or 0,
             architecture=self.arch,
             arch_label=self.arch_label,
+            name=self.display_name if not self.name else self.name,
             size_label=self.params_label,
+            file_type=self.file_type,
             quant_label=self.quant,
+            quant_source=self.quant_source,
             context_length=self.context_length,
             embedding_length=self.embedding_length,
+            feed_forward_length=self.feed_forward_length,
+            feed_forward_lengths=list(self.feed_forward_lengths),
             block_count=self.block_count,
             head_count=self.head_count,
             head_count_kv=list(self.head_count_kv),
             key_length=self.key_length,
             value_length=self.value_length,
+            rope_dimension_count=self.rope_dimension_count,
+            rope_freq_base=self.rope_freq_base,
+            sliding_window=self.sliding_window,
+            vocab_size=self.vocab_size,
+            expert_count=self.expert_count,
+            expert_used_count=self.expert_used_count,
+            expert_shared_count=self.expert_shared_count,
+            tokenizer_model=self.tokenizer_model,
+            has_chat_template=self.has_chat_template,
             tensor_params=self.tensor_params,
             tensor_count=self.tensor_count,
             tensors=tensors,
@@ -318,6 +361,7 @@ class ModelLibraryService:
                 and int(cached.get("size", -1)) == stat.st_size
                 and abs(float(cached.get("mtime", 0)) - stat.st_mtime) < 1.0
                 and cached.get("fingerprint")
+                and _row_cache_current(cached)
             ):
                 entry = _entry_from_row(cached)
                 entry.first_seen = float(cached.get("first_seen") or started)
@@ -546,16 +590,29 @@ def _apply_info(entry: ModelEntry, info: GgufInfo) -> ModelEntry:
     entry.quant_source = info.quant_source
     entry.context_length = info.context_length
     entry.embedding_length = info.embedding_length
+    entry.feed_forward_length = info.feed_forward_length
+    entry.feed_forward_lengths = list(info.feed_forward_lengths)
     entry.block_count = info.block_count
     entry.head_count = info.head_count
     entry.head_count_kv = list(info.head_count_kv)
     entry.key_length = info.key_length
     entry.value_length = info.value_length
+    entry.rope_dimension_count = info.rope_dimension_count
+    entry.rope_freq_base = info.rope_freq_base
+    entry.sliding_window = info.sliding_window
+    entry.vocab_size = info.vocab_size
+    entry.expert_count = info.expert_count
+    entry.expert_used_count = info.expert_used_count
+    entry.expert_shared_count = info.expert_shared_count
+    entry.file_type = info.file_type
     entry.split_no = info.split_no
     entry.split_count = info.split_count
     entry.tensor_params = info.tensor_params
     entry.tensor_count = info.tensor_count
-    entry.tensors = [[t.name, list(t.dims)] for t in info.tensors]
+    entry.tensors = [
+        [t.name, list(t.dims)] + ([t.ggml_type] if t.ggml_type is not None else [])
+        for t in info.tensors
+    ]
     entry.gguf_version = info.gguf_version
     entry.has_chat_template = info.has_chat_template
     entry.tokenizer_model = info.tokenizer_model
@@ -573,6 +630,14 @@ def _apply_filename_hints(entry: ModelEntry) -> None:
     entry.params_label = entry.params_label or params_label_from_text(entry.name)
 
 
+def _row_cache_current(row: dict[str, Any]) -> bool:
+    try:
+        meta = json.loads(row.get("metadata_json") or "{}")
+    except ValueError:
+        return False
+    return isinstance(meta, dict) and meta.get("cache_version") == _METADATA_CACHE_VERSION
+
+
 def _entry_from_row(row: dict[str, Any]) -> ModelEntry:
     try:
         kv = json.loads(row.get("head_count_kv") or "[]")
@@ -586,6 +651,18 @@ def _entry_from_row(row: dict[str, Any]) -> ModelEntry:
             meta = {}
     except ValueError:
         meta = {}
+    ffn_lengths = meta.get("feed_forward_lengths")
+    if not isinstance(ffn_lengths, list):
+        ffn_lengths = []
+    tensors_raw = meta.get("tensors") if isinstance(meta.get("tensors"), list) else []
+    tensors: list[list[Any]] = []
+    for item in tensors_raw:
+        if isinstance(item, (list, tuple)) and len(item) >= 2:
+            dims = item[1] if isinstance(item[1], (list, tuple)) else []
+            ggml_type = item[2] if len(item) > 2 and isinstance(item[2], (int, float)) and not isinstance(item[2], bool) else None
+            tensors.append(
+                [str(item[0]), list(dims)] + ([int(ggml_type)] if ggml_type is not None else [])
+            )
     return ModelEntry(
         path_key=row["path_key"],
         path=row["path"],
@@ -601,16 +678,26 @@ def _entry_from_row(row: dict[str, Any]) -> ModelEntry:
         quant_source=row.get("quant_source") or "",
         context_length=row.get("context_length"),
         embedding_length=row.get("embedding_length"),
+        feed_forward_length=meta.get("feed_forward_length"),
+        feed_forward_lengths=[int(x) for x in ffn_lengths if isinstance(x, (int, float))],
         block_count=row.get("block_count"),
         head_count=row.get("head_count"),
         head_count_kv=[int(x) for x in kv if isinstance(x, (int, float))],
         key_length=row.get("key_length"),
         value_length=row.get("value_length"),
+        rope_dimension_count=meta.get("rope_dimension_count"),
+        rope_freq_base=meta.get("rope_freq_base"),
+        sliding_window=meta.get("sliding_window"),
+        vocab_size=meta.get("vocab_size"),
+        expert_count=meta.get("expert_count"),
+        expert_used_count=meta.get("expert_used_count"),
+        expert_shared_count=meta.get("expert_shared_count"),
+        file_type=meta.get("file_type"),
         split_no=row.get("split_no"),
         split_count=row.get("split_count"),
         tensor_params=row.get("tensor_params"),
         tensor_count=meta.get("tensor_count"),
-        tensors=meta.get("tensors") if isinstance(meta.get("tensors"), list) else [],
+        tensors=tensors,
         gguf_version=meta.get("gguf_version"),
         has_chat_template=bool(meta.get("has_chat_template")),
         tokenizer_model=str(meta.get("tokenizer_model") or ""),

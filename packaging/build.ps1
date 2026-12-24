@@ -25,7 +25,7 @@
     portable (default), installer, or both.
 
 .PARAMETER Version
-    Optional plain version (for example 1.0.0). Must match the version declared
+    Optional plain version (for example 1.1.0). Must match the version declared
     in pyproject.toml, local_ai_studio\__init__.py and packaging\version_info.txt.
     Defaults to the source version.
 

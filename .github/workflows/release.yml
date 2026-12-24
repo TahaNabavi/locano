@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing version tag to release (for example v1.0.0)"
+        description: "Existing version tag to release (for example v1.1.0)"
         required: true
         type: string
       publish:
@@ -124,9 +124,18 @@ jobs:
       run_smoke: ${{ github.event_name == 'push' || inputs.run_smoke }}
       retention_days: 7
 
+  native-probe:
+    name: Build native Probe DLL package
+    needs: prepare
+    uses: ./.github/workflows/build_native_probe.yml
+    with:
+      ref: ${{ needs.prepare.outputs.tag }}
+      build_configuration: Release
+      retention_days: 7
+
   publish:
     name: Publish GitHub Release
-    needs: [prepare, build]
+    needs: [prepare, build, native-probe]
     if: ${{ github.event_name == 'push' || inputs.publish == true }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -151,8 +160,32 @@ jobs:
           name: locano-release-assets
           path: release-assets
 
+      - name: Download native Probe package
+        uses: actions/download-artifact@v4
+        with:
+          name: locano-probe-package
+          path: release-assets
+
+      - name: Download native Probe DLL
+        uses: actions/download-artifact@v4
+        with:
+          name: locano-probe-dll-file
+          path: release-assets
+
+      - name: Download native Probe checksums
+        uses: actions/download-artifact@v4
+        with:
+          name: locano-probe-sha256
+          path: release-assets
+
       - name: Verify checksums
         run: python scripts/build/generate_checksums.py --dir release-assets --check release-assets/SHA256SUMS.txt
+
+      - name: Verify native Probe checksums
+        shell: bash
+        run: |
+          cd release-assets
+          sha256sum -c Locano-Probe-SHA256.txt
 
       - name: Generate GitHub release notes
         id: generated_notes

@@ -189,6 +189,20 @@ class MainWindow(QMainWindow):
             btn = self._make_nav_button(key, label, icon_name, shortcut)
             self.nav_buttons[key] = btn
             layout.addWidget(btn)
+            if key == "neural":
+                # Neutral development badge next to the Neural Studio entry.
+                badge = QLabel("Under Development")
+                badge.setAlignment(Qt.AlignHCenter)
+                badge.setStyleSheet(
+                    "font-size: 10.5px; font-weight: 600; color: #94A3B8; "
+                    "padding: 1px 8px;"
+                )
+                row = QHBoxLayout()
+                row.setContentsMargins(0, 2, 0, 6)
+                row.addStretch(1)
+                row.addWidget(badge)
+                row.addStretch(1)
+                layout.addLayout(row)
 
         layout.addStretch(1)
 

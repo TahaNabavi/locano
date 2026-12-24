@@ -83,6 +83,9 @@ _WriteFile = _bind(
 )
 _FlushFileBuffers = _bind("FlushFileBuffers", wt.BOOL, [wt.HANDLE])
 _CloseHandle = _bind("CloseHandle", wt.BOOL, [wt.HANDLE])
+_OpenThread = _bind("OpenThread", wt.HANDLE, [wt.DWORD, wt.BOOL, wt.DWORD])
+_CancelSynchronousIo = _bind("CancelSynchronousIo", wt.BOOL, [wt.HANDLE])
+THREAD_TERMINATE = 0x0001
 _CreateFileW = _bind(
     "CreateFileW", wt.HANDLE,
     [wt.LPCWSTR, wt.DWORD, wt.DWORD, wt.LPVOID, wt.DWORD, wt.DWORD, wt.HANDLE],
@@ -112,7 +115,7 @@ def build_hello(
     capabilities: int = 7,
     max_payload_size: int = 65536,
     max_capture_bytes: int = 4096,
-    probe_version: str = "1.0.0",
+    probe_version: str = "1.1.0",
     source_commit: str = "test-commit",
 ) -> bytes:
     if pid is None:
@@ -159,7 +162,7 @@ def build_diagnostics(**overrides) -> bytes:
         "original_path": r"C:\tmp\ggml-base-orig.dll",
         "original_sha256": "b" * 64,
         "original_version": "1.3.0",
-        "build_version": "1.0.0",
+        "build_version": "1.1.0",
         "build_commit": "test-commit",
         "last_error_operation": "",
         "last_error_message": "",
@@ -258,7 +261,10 @@ class FakeProbeServer:
             for index in range(self.max_connections):
                 if self._stop.is_set():
                     break
-                connected = _ConnectNamedPipe(self._handle, None)
+                handle = self._handle
+                if not handle:
+                    break
+                connected = _ConnectNamedPipe(handle, None)
                 err = ctypes.get_last_error() if not connected else 0
                 if not connected and err not in (ERROR_PIPE_CONNECTED, ERROR_NO_DATA):
                     if self._stop.is_set():
@@ -275,12 +281,12 @@ class FakeProbeServer:
                     self.script_errors.append(exc)
                 with self._lock:
                     self._connected = False
-                try:
-                    _DisconnectNamedPipe(self._handle)
-                except Exception:
-                    pass
                 if self._stop.is_set():
                     break
+                try:
+                    _DisconnectNamedPipe(handle)
+                except Exception:
+                    pass
         finally:
             pass
 
@@ -350,25 +356,30 @@ class FakeProbeServer:
 
     def stop(self) -> None:
         self._stop.set()
-        handle = self._handle
-        if handle:
-            # Wake a server thread blocked in ConnectNamedPipe by connecting a
-            # dummy client (the thread then observes _stop and exits), and wake
-            # one blocked in ReadFile by disconnecting the pipe.
+        # Cancel any pending synchronous ReadFile/ConnectNamedPipe in the
+        # server thread. Calling _DisconnectNamedPipe or CloseHandle while the
+        # thread is blocked in synchronous I/O can block indefinitely when the
+        # peer is also blocked in ReadFile, so cancel first and only close the
+        # handle once the server thread has exited.
+        tid = self._thread.ident
+        if tid:
+            hthread = _OpenThread(THREAD_TERMINATE, False, tid)
+            if hthread:
+                _CancelSynchronousIo(hthread)
+                _CloseHandle(hthread)
+        self._thread.join(timeout=1.5)
+        if self._thread.is_alive():
+            # Wake a thread blocked in ConnectNamedPipe by connecting a dummy
+            # client (it then observes _stop and exits).
             dummy = _CreateFileW(
                 self.pipe_name, 0xC0000000, 0, None, 3, 0, None
             )
             if dummy not in (None, _INVALID_HANDLE_VALUE):
                 _CloseHandle(dummy)
-            _DisconnectNamedPipe(handle)
-        self._thread.join(timeout=3.0)
-        if self._thread.is_alive() and handle:
-            # Last resort: close the handle and try once more.
-            self._handle = None
-            _CloseHandle(handle)
-            self._thread.join(timeout=1.0)
-        elif handle:
-            self._handle = None
+            self._thread.join(timeout=1.5)
+        handle = self._handle
+        self._handle = None
+        if handle and not self._thread.is_alive():
             _CloseHandle(handle)
 
     def __enter__(self) -> "FakeProbeServer":
@@ -445,10 +456,10 @@ def test_protocol_struct_sizes_and_parsers():
     assert proto.TENSOR_EVENT_FIXED_STRUCT.size == 304
     assert proto.DIAG_FIXED_STRUCT.size + proto.DIAG_STRINGS_STRUCT.size == 3962
 
-    hello = ProbeHello.from_bytes(build_hello(probe_version="1.0.0", source_commit="abc"))
+    hello = ProbeHello.from_bytes(build_hello(probe_version="1.1.0", source_commit="abc"))
     assert hello.protocol_version == 1
     assert hello.capabilities == 7
-    assert hello.probe_version == "1.0.0"
+    assert hello.probe_version == "1.1.0"
     assert hello.source_commit == "abc"
 
     status = ProbeCaptureStatus.from_bytes(build_capture_status(captured=2, dropped=1, enabled=1))
@@ -623,7 +634,7 @@ def test_connect_handshake_heartbeat_config_diagnostics_and_status():
         assert result.already_connected is False
         assert isinstance(result.hello, ProbeHello)
         assert result.hello.pid == os.getpid()
-        assert result.hello.probe_version == "1.0.0"
+        assert result.hello.probe_version == "1.1.0"
         assert client.connected and client.handshake_completed and client.reader_alive
         assert client.hello == result.hello
 
@@ -662,7 +673,7 @@ def test_connect_handshake_heartbeat_config_diagnostics_and_status():
         assert status.messages_received >= 3
         as_dict = status.to_dict()
         assert as_dict["pipe_name"] == server.pipe_name
-        assert as_dict["hello"]["probe_version"] == "1.0.0"
+        assert as_dict["hello"]["probe_version"] == "1.1.0"
 
         # Messages observed by the server include HelloAck, Heartbeat,
         # Diagnostics and CaptureConfig.

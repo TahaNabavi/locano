@@ -18,7 +18,7 @@ from typing import Any, Callable, Literal, Protocol, runtime_checkable
 EvidenceKind = Literal["structural", "inferred", "runtime", "unsupported"]
 
 
-def evidence(kind: EvidenceKind, note: str = "") -> dict[str, Any]:
+def evidence(kind: EvidenceKind, note: str = "", *, source: str = "") -> dict[str, Any]:
     """Build a small dict marking a value's provenance.
 
     ``structural``   - read straight from real model bytes (GGUF tensors / metadata).
@@ -26,7 +26,10 @@ def evidence(kind: EvidenceKind, note: str = "") -> dict[str, Any]:
     ``runtime``      - observed from a live inference event / telemetry sample.
     ``unsupported``  - the backend cannot produce this; UI must not invent a value.
     """
-    return {"kind": kind, "note": note}
+    result: dict[str, Any] = {"kind": kind, "note": note}
+    if source:
+        result["source"] = source
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -81,26 +84,47 @@ class TensorComponent:
     role: str  # embedding | attn_q | attn_k | attn_v | attn_output | ffn_gate | ffn_up | ffn_down | moe_router | moe_expert_ffn | output | output_norm | other | ...
     layer: int | None = None  # None for global components (embedding/output)
     is_moe: bool = False
+    label: str = ""  # human-readable component name, e.g. "Attention Q"
     # Real tensor evidence (GGML dims when known)
     tensor_names: list[str] = field(default_factory=list)
     shapes: dict[str, tuple[int, ...]] = field(default_factory=dict)
+    # Per-tensor descriptors from GGUF (name, shape, dtype, quantization, elements).
+    tensor_details: list[dict[str, Any]] = field(default_factory=list)
+    # Derived parameter count = sum of elements of the component's tensors.
+    param_count: int | None = None
     # Derived hints (clearly marked)
     hint_dim: int | None = None  # e.g. embedding length inferred from token_embd shape
     hint_heads: int | None = None
     hint_kv_heads: int | None = None
     evidence: dict[str, Any] = field(default_factory=dict)
+    # Explicit provenance: where the component and its attributes come from.
+    provenance: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def display_label(self) -> str:
+        if self.label:
+            return self.label
+        return self.role.replace("_", " ").title()
+
+    @property
+    def key(self) -> tuple[str, int | None]:
+        return (self.role, self.layer)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "role": self.role,
             "layer": self.layer,
             "is_moe": self.is_moe,
+            "label": self.label,
             "tensor_names": list(self.tensor_names),
             "shapes": {k: list(v) for k, v in self.shapes.items()},
+            "tensor_details": [dict(t) for t in self.tensor_details],
+            "param_count": self.param_count,
             "hint_dim": self.hint_dim,
             "hint_heads": self.hint_heads,
             "hint_kv_heads": self.hint_kv_heads,
             "evidence": dict(self.evidence),
+            "provenance": dict(self.provenance),
         }
 
     @classmethod
@@ -112,16 +136,24 @@ class TensorComponent:
             for k, v in data["shapes"].items():
                 if isinstance(v, list):
                     shapes[str(k)] = tuple(int(x) for x in v if isinstance(x, (int, float)))
+        details = [
+            dict(t) for t in data.get("tensor_details", [])
+            if isinstance(t, dict)
+        ] if isinstance(data.get("tensor_details"), list) else []
         return cls(
             role=str(data.get("role", "other")),
             layer=data.get("layer"),
             is_moe=bool(data.get("is_moe")),
+            label=str(data.get("label") or ""),
             tensor_names=[str(x) for x in data.get("tensor_names", []) if isinstance(x, str)],
             shapes=shapes,
+            tensor_details=details,
+            param_count=data.get("param_count"),
             hint_dim=data.get("hint_dim"),
             hint_heads=data.get("hint_heads"),
             hint_kv_heads=data.get("hint_kv_heads"),
             evidence=data.get("evidence") if isinstance(data.get("evidence"), dict) else {},
+            provenance=data.get("provenance") if isinstance(data.get("provenance"), dict) else {},
         )
 
 
@@ -131,11 +163,18 @@ class ArchitectureMetadata:
 
     architecture: str = ""  # e.g. "qwen2", "llama", "qwen3moe"
     arch_label: str = ""  # e.g. "Qwen2 MoE"
+    model_name: str = ""  # human model name (GGUF general.name / file display name)
+    model_path: str = ""
+    file_size: int | None = None
     param_count: int | None = None
     param_label: str | None = None
+    param_source: str = ""  # "weight tensor" | "metadata" | ""
     quant_label: str | None = None
+    quant_source: str = ""  # "filename" | "metadata" | ""
     context_length: int | None = None
     embedding_length: int | None = None
+    feed_forward_length: int | None = None
+    feed_forward_lengths: list[int] = field(default_factory=list)
     block_count: int | None = None
     head_count: int | None = None
     head_count_kv: list[int] = field(default_factory=list)
@@ -151,22 +190,46 @@ class ArchitectureMetadata:
     tokenizer_model: str = ""
     has_chat_template: bool = False
     gguf_version: int | None = None
+    file_type: int | None = None
     tensor_count: int | None = None
     tensor_layout: dict[str, Any] = field(default_factory=dict)
     components: list[TensorComponent] = field(default_factory=list)
     # Evidence provenance per field group
     source: dict[str, EvidenceKind] = field(default_factory=dict)
+    # Rich provenance per field: {"kind", "source", "detail"} where source is
+    # "GGUF metadata", "weight tensor", "derived calculation" or "runtime".
+    provenance: dict[str, dict[str, Any]] = field(default_factory=dict)
     note: str = ""
+
+    def field_provenance(self, field_name: str) -> dict[str, Any]:
+        prov = self.provenance.get(field_name)
+        if isinstance(prov, dict):
+            return prov
+        kind = self.source.get(field_name, "")
+        if kind == "structural":
+            return {"kind": "structural", "source": "GGUF metadata", "detail": ""}
+        if kind == "inferred":
+            return {"kind": "inferred", "source": "derived calculation", "detail": ""}
+        if kind == "runtime":
+            return {"kind": "runtime", "source": "runtime observation", "detail": ""}
+        return {"kind": kind or "unsupported", "source": "unavailable", "detail": ""}
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "architecture": self.architecture,
             "arch_label": self.arch_label,
+            "model_name": self.model_name,
+            "model_path": self.model_path,
+            "file_size": self.file_size,
             "param_count": self.param_count,
             "param_label": self.param_label,
+            "param_source": self.param_source,
             "quant_label": self.quant_label,
+            "quant_source": self.quant_source,
             "context_length": self.context_length,
             "embedding_length": self.embedding_length,
+            "feed_forward_length": self.feed_forward_length,
+            "feed_forward_lengths": list(self.feed_forward_lengths),
             "block_count": self.block_count,
             "head_count": self.head_count,
             "head_count_kv": list(self.head_count_kv),
@@ -182,10 +245,12 @@ class ArchitectureMetadata:
             "tokenizer_model": self.tokenizer_model,
             "has_chat_template": self.has_chat_template,
             "gguf_version": self.gguf_version,
+            "file_type": self.file_type,
             "tensor_count": self.tensor_count,
             "tensor_layout": dict(self.tensor_layout),
             "components": [c.to_dict() for c in self.components],
             "source": dict(self.source),
+            "provenance": {k: dict(v) for k, v in self.provenance.items() if isinstance(v, dict)},
             "note": self.note,
         }
 
@@ -201,11 +266,18 @@ class ArchitectureMetadata:
         return cls(
             architecture=str(data.get("architecture", "")),
             arch_label=str(data.get("arch_label", "")),
+            model_name=str(data.get("model_name") or ""),
+            model_path=str(data.get("model_path") or ""),
+            file_size=data.get("file_size"),
             param_count=data.get("param_count"),
             param_label=str(data.get("param_label") or ""),
+            param_source=str(data.get("param_source") or ""),
             quant_label=str(data.get("quant_label") or ""),
+            quant_source=str(data.get("quant_source") or ""),
             context_length=data.get("context_length"),
             embedding_length=data.get("embedding_length"),
+            feed_forward_length=data.get("feed_forward_length"),
+            feed_forward_lengths=[int(x) for x in data.get("feed_forward_lengths", []) if isinstance(x, (int, float)) and not isinstance(x, bool)],
             block_count=data.get("block_count"),
             head_count=data.get("head_count"),
             head_count_kv=[int(x) for x in data.get("head_count_kv", []) if isinstance(x, (int, float)) and not isinstance(x, bool)],
@@ -221,10 +293,12 @@ class ArchitectureMetadata:
             tokenizer_model=str(data.get("tokenizer_model") or ""),
             has_chat_template=bool(data.get("has_chat_template")),
             gguf_version=data.get("gguf_version"),
+            file_type=data.get("file_type"),
             tensor_count=data.get("tensor_count"),
             tensor_layout=data.get("tensor_layout") if isinstance(data.get("tensor_layout"), dict) else {},
             components=components,
             source=data.get("source") if isinstance(data.get("source"), dict) else {},
+            provenance=data.get("provenance") if isinstance(data.get("provenance"), dict) else {},
             note=str(data.get("note") or ""),
         )
 
@@ -322,6 +396,7 @@ class InferenceLifecycle(Protocol):
 class InferenceMetrics:
     """Per-request performance metrics, observed from real timing/usage events."""
 
+    timestamp: float = field(default_factory=lambda: __import__("time").time())
     request_id: str = ""
     kind: str = ""
     model: str = ""
