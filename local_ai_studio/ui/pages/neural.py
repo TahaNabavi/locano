@@ -98,8 +98,8 @@ class NeuralStudioPage(QWidget):
         self._start_wall: float | None = None
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(24, 20, 24, 18)
-        root.setSpacing(12)
+        root.setContentsMargins(20, 16, 20, 16)
+        root.setSpacing(10)
 
         self.header = PageHeader(
             "Neural Studio",
@@ -166,10 +166,11 @@ class NeuralStudioPage(QWidget):
         # left: model + layer filter + live counters
         left = QFrame()
         left.setObjectName("Card")
-        left.setFixedWidth(300)
+        left.setMinimumWidth(240)
+        left.setMaximumWidth(340)
         left_l = QVBoxLayout(left)
-        left_l.setContentsMargins(14, 12, 12, 12)
-        left_l.setSpacing(8)
+        left_l.setContentsMargins(12, 10, 10, 10)
+        left_l.setSpacing(6)
 
         left_l.addWidget(caption("MODEL (GGUF IN LIBRARY)"))
         combo_row = QHBoxLayout()
@@ -228,7 +229,7 @@ class NeuralStudioPage(QWidget):
         self.probe_ev_dropped = StatTile("alert-circle", "Events dropped", "neutral")
         for _t in (self.probe_ev_received, self.probe_ev_cpu, self.probe_ev_cuda,
                    self.probe_ev_bytes, self.probe_ev_dropped):
-            _t.setMinimumHeight(70)
+            _t.setMinimumHeight(56)
             left_l.addWidget(_t)
         left_l.addStretch(1)
         splitter.addWidget(left)

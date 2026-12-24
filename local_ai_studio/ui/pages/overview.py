@@ -40,8 +40,8 @@ class OverviewPage(QWidget):
 
         content = QWidget()
         root = QVBoxLayout(content)
-        root.setContentsMargins(28, 24, 28, 28)
-        root.setSpacing(18)
+        root.setContentsMargins(20, 16, 20, 16)
+        root.setSpacing(14)
         scroll.setWidget(content)
 
         self.header = PageHeader(
@@ -71,7 +71,6 @@ class OverviewPage(QWidget):
         self.model_card.body.addWidget(self.model_meta)
         self.model_path = QLabel("")
         self.model_path.setObjectName("Mono")
-        self.model_path.setStyleSheet("color: palette(mid); font-size: 8.4pt;")
         self.model_path.setWordWrap(True)
         self.model_path.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.model_card.body.addWidget(self.model_path)
@@ -140,29 +139,29 @@ class OverviewPage(QWidget):
         hero.addWidget(self.backend_card, 2)
 
         # ---- live host metrics ------------------------------------------------------
-        tiles = QGridLayout()
-        tiles.setHorizontalSpacing(14)
-        tiles.setVerticalSpacing(14)
+        self.tiles_layout = QGridLayout()
+        self.tiles_layout.setHorizontalSpacing(10)
+        self.tiles_layout.setVerticalSpacing(10)
         self.cpu_tile = StatTile("cpu", "CPU usage", "accent")
         self.ram_tile = StatTile("memory", "System memory", "info")
         self.gpu_tile = StatTile("gpu", "GPU utilisation", "success")
         self.vram_tile = StatTile("layers", "GPU memory (VRAM)", "warning")
-        for col, tile in enumerate((self.cpu_tile, self.ram_tile, self.gpu_tile, self.vram_tile)):
-            tiles.addWidget(tile, 0, col)
-            tiles.setColumnStretch(col, 1)
-        root.addLayout(tiles)
+        self._overview_tiles = [self.cpu_tile, self.ram_tile, self.gpu_tile, self.vram_tile]
+        self._overview_tile_cols = 4
+        self._reflow_overview_tiles()
+        root.addLayout(self.tiles_layout)
 
         # ---- lower columns ----------------------------------------------------------
         lower = QHBoxLayout()
-        lower.setSpacing(16)
+        lower.setSpacing(12)
         root.addLayout(lower, 1)
 
         left_col = QVBoxLayout()
-        left_col.setSpacing(16)
+        left_col.setSpacing(12)
         lower.addLayout(left_col, 3)
 
         right_col = QVBoxLayout()
-        right_col.setSpacing(16)
+        right_col.setSpacing(12)
         lower.addLayout(right_col, 2)
 
         # Inference activity
@@ -272,12 +271,35 @@ class OverviewPage(QWidget):
         latest = self.ctx.monitor.latest()
         if latest is not None:
             self._on_sample(latest)
+        self._reflow_overview_tiles()
 
     def on_theme_changed(self) -> None:
         refresh_icons(self)
         self._refresh_server()
         self._refresh_activity(self.ctx.monitor.tracker.snapshot())
         self._style_model_path()
+
+    def _reflow_overview_tiles(self) -> None:
+        """Reflow stat tiles into 2 or 4 columns based on available width."""
+        width = self.width()
+        cols = 2 if width < 1150 else 4
+        if cols == self._overview_tile_cols:
+            return
+        self._overview_tile_cols = cols
+        while self.tiles_layout.count():
+            item = self.tiles_layout.takeAt(0)
+            if item is not None and item.widget() is not None:
+                self.tiles_layout.removeWidget(item.widget())
+        for index, tile in enumerate(self._overview_tiles):
+            self.tiles_layout.addWidget(tile, index // cols, index % cols)
+        for col in range(cols):
+            self.tiles_layout.setColumnStretch(col, 1)
+        for col in range(cols, 4):
+            self.tiles_layout.setColumnStretch(col, 0)
+
+    def resizeEvent(self, event: Any) -> None:
+        super().resizeEvent(event)
+        self._reflow_overview_tiles()
 
     def _style_model_path(self) -> None:
         p = active_palette()

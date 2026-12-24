@@ -641,8 +641,8 @@ class RuntimePage(QWidget):
         self._refresh_backend_names()
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(24, 20, 24, 18)
-        root.setSpacing(12)
+        root.setContentsMargins(20, 16, 20, 16)
+        root.setSpacing(10)
 
         self.header = PageHeader(
             "Multi-Model Runtime",
@@ -692,15 +692,15 @@ class RuntimePage(QWidget):
         root.addLayout(main, 1)
 
         left = QVBoxLayout()
-        left.setSpacing(12)
-        main.addLayout(left, 11)
+        left.setSpacing(10)
+        main.addLayout(left, 3)
 
         self.instances_card = Card(
             "Instances",
             "Start, stop, restart or unload each managed process independently.",
             "server",
-            margins=(16, 14, 16, 14),
-            spacing=8,
+            margins=(14, 12, 14, 12),
+            spacing=6,
         )
         self.instance_count_pill = Pill("0 instances", "neutral")
         self.instances_card.add_action(self.instance_count_pill)
@@ -733,8 +733,8 @@ class RuntimePage(QWidget):
             "Instance details",
             "Select an instance (or use View logs) to inspect its real configuration and process state.",
             "info",
-            margins=(16, 14, 16, 14),
-            spacing=8,
+            margins=(14, 12, 14, 12),
+            spacing=6,
         )
         self.detail_status_pill = Pill("No selection", "neutral")
         self.details_card.add_action(self.detail_status_pill)
@@ -804,8 +804,8 @@ class RuntimePage(QWidget):
             "Instance logs",
             "Select an instance to inspect its isolated runtime log buffer.",
             "list",
-            margins=(16, 14, 16, 14),
-            spacing=8,
+            margins=(14, 12, 14, 12),
+            spacing=6,
         )
         self.log_count_pill = Pill("0 errors · 0 warnings", "neutral")
         self.logs_card.add_action(self.log_count_pill)
@@ -859,7 +859,7 @@ class RuntimePage(QWidget):
             wrap=True,
         )
         self.logs_card.body.addWidget(self.log_empty)
-        main.addWidget(self.logs_card, 10)
+        main.addWidget(self.logs_card, 4)
 
         # ---- wiring -------------------------------------------------------------------
         self.runtime.instance_added.connect(self._on_instance_added)

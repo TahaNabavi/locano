@@ -62,8 +62,8 @@ class PerformancePage(QWidget):
         self._paint_timer.timeout.connect(self._refresh_view)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(24, 20, 24, 18)
-        root.setSpacing(12)
+        root.setContentsMargins(20, 16, 20, 16)
+        root.setSpacing(10)
 
         self.header = PageHeader(
             "Performance",
@@ -112,10 +112,10 @@ class PerformancePage(QWidget):
         root.addWidget(selector_card)
 
         # ---- stat tiles --------------------------------------------------------------
-        tiles = QGridLayout()
-        tiles.setContentsMargins(0, 0, 0, 0)
-        tiles.setHorizontalSpacing(10)
-        tiles.setVerticalSpacing(10)
+        self.tiles_layout = QGridLayout()
+        self.tiles_layout.setContentsMargins(0, 0, 0, 0)
+        self.tiles_layout.setHorizontalSpacing(8)
+        self.tiles_layout.setVerticalSpacing(8)
         self.tile_cpu = StatTile("cpu", "CPU usage", "accent")
         self.tile_ram = StatTile("memory", "Memory usage", "info")
         self.tile_gpu = StatTile("gpu", "GPU usage", "success")
@@ -128,11 +128,9 @@ class PerformancePage(QWidget):
             self.tile_cpu, self.tile_ram, self.tile_gpu, self.tile_temp,
             self.tile_vram, self.tile_server, self.tile_live, self.tile_last,
         ]
-        for index, tile in enumerate(self._tiles):
-            tiles.addWidget(tile, index // 4, index % 4)
-        for col in range(4):
-            tiles.setColumnStretch(col, 1)
-        root.addLayout(tiles)
+        self._tile_columns = 4
+        self._reflow_tiles()
+        root.addLayout(self.tiles_layout)
 
         # ---- charts + generations ----------------------------------------------------
         scroll = QScrollArea()
@@ -149,14 +147,14 @@ class PerformancePage(QWidget):
 
         chart_grid = QGridLayout()
         chart_grid.setContentsMargins(0, 0, 0, 0)
-        chart_grid.setHorizontalSpacing(12)
-        chart_grid.setVerticalSpacing(12)
-        self.chart_cpu_ram = LineChart("CPU & memory usage", unit="%", window_s=300, fixed_max=100, min_height=196)
-        self.chart_gpu = LineChart("GPU utilization", unit="%", window_s=300, fixed_max=100, min_height=196)
-        self.chart_temp = LineChart("GPU temperature", unit="°C", window_s=300, fixed_max=None, min_height=196)
-        self.chart_vram = LineChart("VRAM usage", unit="%", window_s=300, fixed_max=100, min_height=196)
-        self.chart_tps = LineChart("Generation speed during inference", unit="tok/s", window_s=300, fixed_max=None, min_height=196)
-        self.chart_mem = LineChart("llama-server memory (RSS)", unit="MB", window_s=300, fixed_max=None, min_height=196)
+        chart_grid.setHorizontalSpacing(10)
+        chart_grid.setVerticalSpacing(10)
+        self.chart_cpu_ram = LineChart("CPU & memory usage", unit="%", window_s=300, fixed_max=100, min_height=160)
+        self.chart_gpu = LineChart("GPU utilization", unit="%", window_s=300, fixed_max=100, min_height=160)
+        self.chart_temp = LineChart("GPU temperature", unit="°C", window_s=300, fixed_max=None, min_height=160)
+        self.chart_vram = LineChart("VRAM usage", unit="%", window_s=300, fixed_max=100, min_height=160)
+        self.chart_tps = LineChart("Generation speed during inference", unit="tok/s", window_s=300, fixed_max=None, min_height=160)
+        self.chart_mem = LineChart("llama-server memory (RSS)", unit="MB", window_s=300, fixed_max=None, min_height=160)
         self._charts = {
             "cpu_ram": self.chart_cpu_ram,
             "gpu": self.chart_gpu,
@@ -194,8 +192,8 @@ class PerformancePage(QWidget):
         self.gen_table.setSelectionBehavior(QTableWidget.SelectRows)
         self.gen_table.setShowGrid(False)
         self.gen_table.verticalHeader().setDefaultSectionSize(30)
-        self.gen_table.setMinimumHeight(150)
-        self.gen_table.setMaximumHeight(260)
+        self.gen_table.setMinimumHeight(120)
+        self.gen_table.setMaximumHeight(200)
         hh = self.gen_table.horizontalHeader()
         hh.setSectionResizeMode(0, QHeaderView.ResizeToContents)
         hh.setSectionResizeMode(1, QHeaderView.ResizeToContents)
@@ -239,6 +237,7 @@ class PerformancePage(QWidget):
         self._reload_sources()
         self._refresh_activity_table()
         self._refresh_view()
+        self._reflow_tiles()
 
     def on_theme_changed(self) -> None:
         refresh_icons(self)
@@ -307,12 +306,38 @@ class PerformancePage(QWidget):
             self._history_samples = [SystemSample.from_db_row(r) for r in rows]
             self.ctx.monitor.resume()
         self._refresh_view()
+        self._reflow_tiles()
 
     def _window_changed(self, _index: int) -> None:
         seconds = int(self.window_combo.currentData() or 300)
         for chart in self._charts.values():
             chart.set_window(seconds)
         self._refresh_view()
+
+    def _reflow_tiles(self) -> None:
+        """Reflow stat tiles into 2 or 4 columns based on available width."""
+        width = self.width()
+        cols = 2 if width < 1150 else 4
+        if cols == self._tile_columns:
+            return
+        self._tile_columns = cols
+        # Remove all widgets from the grid
+        while self.tiles_layout.count():
+            item = self.tiles_layout.takeAt(0)
+            if item is not None and item.widget() is not None:
+                self.tiles_layout.removeWidget(item.widget())
+        # Re-add with new column count
+        for index, tile in enumerate(self._tiles):
+            self.tiles_layout.addWidget(tile, index // cols, index % cols)
+        for col in range(cols):
+            self.tiles_layout.setColumnStretch(col, 1)
+        # Hide unused column stretches
+        for col in range(cols, 4):
+            self.tiles_layout.setColumnStretch(col, 0)
+
+    def resizeEvent(self, event: Any) -> None:
+        super().resizeEvent(event)
+        self._reflow_tiles()
 
     # ================================================================== live events
 

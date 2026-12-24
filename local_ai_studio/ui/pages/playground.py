@@ -76,7 +76,7 @@ class PlaygroundPage(QWidget):
         self._render_timer.timeout.connect(self._paint_stream)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(24, 20, 24, 18)
+        root.setContentsMargins(20, 16, 20, 16)
         root.setSpacing(10)
 
         self.header = PageHeader(
@@ -248,7 +248,8 @@ class PlaygroundPage(QWidget):
         # ---- right: parameters -----------------------------------------------------
         self.right_panel = QFrame()
         self.right_panel.setObjectName("ChatRightPanel")
-        self.right_panel.setFixedWidth(312)
+        self.right_panel.setMinimumWidth(260)
+        self.right_panel.setMaximumWidth(360)
         rp_outer = QVBoxLayout(self.right_panel)
         rp_outer.setContentsMargins(0, 0, 0, 0)
         rp_outer.setSpacing(0)

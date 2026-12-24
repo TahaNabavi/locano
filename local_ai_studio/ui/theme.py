@@ -174,8 +174,40 @@ def make_stylesheet(theme: str = "dark", accent: str = "violet", ui_scale: float
     p = get_palette(theme, accent)
     s = max(0.8, min(1.5, float(ui_scale or 1.0)))
 
+    # ---- spacing scale ----------------------------------------------------
+    # Base 4px grid, scaled by ui_scale. All component padding/gaps derive from this.
+    sp = {
+        "xs": round(4 * s),   # 4px at 100%
+        "sm": round(8 * s),   # 8px
+        "md": round(12 * s),  # 12px
+        "lg": round(16 * s),  # 16px
+        "xl": round(20 * s),  # 20px
+        "xxl": round(24 * s), # 24px
+        "page": round(28 * s),# page margin
+    }
+
+    def spx(key: str) -> str:
+        return f"{sp[key]}px"
+
     def pt(size: float) -> str:
         return f"{size * s:.1f}pt"
+
+    # ---- typography scale -------------------------------------------------
+    # Consistent sizes so headings/labels/body never clash across screens.
+    type_ = {
+        "display": pt(20),   # page titles
+        "heading": pt(13),   # section headings
+        "card": pt(11),      # card titles
+        "label": pt(9.3),    # form labels / secondary
+        "caption": pt(8),    # section captions (uppercase)
+        "muted": pt(9.3),    # body secondary
+        "muted_small": pt(8.5),
+        "tiny": pt(7.8),     # tiny metadata
+        "stat_value": pt(17),
+        "stat_label": pt(8.8),
+        "stat_sub": pt(8.2),
+        "mono": "Cascadia Mono, Consolas, 'Courier New', monospace",
+    }
 
     chevron = 'M6 9l6 6 6-6'
     up = 'M6 15l6-6 6 6'
@@ -202,22 +234,22 @@ QLabel {{ background: transparent; }}
 QFrame#HLine {{ background: {p.border_soft}; max-height: 1px; min-height: 1px; border: none; }}
 QFrame#VLine {{ background: {p.border_soft}; max-width: 1px; min-width: 1px; border: none; }}
 
-#PageTitle {{ font-size: {pt(20)}; font-weight: 700; color: {p.text}; }}
-#PageSubtitle {{ font-size: {pt(9.5)}; color: {p.text2}; }}
-#SectionTitle {{ font-size: {pt(11.5)}; font-weight: 600; color: {p.text}; }}
-#CardTitle {{ font-size: {pt(10.5)}; font-weight: 600; color: {p.text}; }}
-#CardSubtitle {{ font-size: {pt(8.8)}; color: {p.text2}; }}
-#Muted {{ color: {p.text2}; font-size: {pt(9.3)}; }}
-#MutedSmall {{ color: {p.text3}; font-size: {pt(8.5)}; }}
-#Caption {{ color: {p.text3}; font-size: {pt(7.8)}; font-weight: 700; letter-spacing: 1px; }}
-#StatValue {{ font-size: {pt(18)}; font-weight: 700; color: {p.text}; }}
-#StatLabel {{ color: {p.text2}; font-size: {pt(8.8)}; }}
-#StatSub {{ color: {p.text3}; font-size: {pt(8.2)}; }}
-#Mono {{ font-family: "Cascadia Mono", "Consolas", "Courier New", monospace; }}
+#PageTitle {{ font-size: {type_["display"]}; font-weight: 700; color: {p.text}; }}
+#PageSubtitle {{ font-size: {type_["muted"]}; color: {p.text2}; }}
+#SectionTitle {{ font-size: {type_["card"]}; font-weight: 600; color: {p.text}; }}
+#CardTitle {{ font-size: {type_["card"]}; font-weight: 600; color: {p.text}; }}
+#CardSubtitle {{ font-size: {type_["muted_small"]}; color: {p.text2}; }}
+#Muted {{ color: {p.text2}; font-size: {type_["muted"]}; }}
+#MutedSmall {{ color: {p.text3}; font-size: {type_["muted_small"]}; }}
+#Caption {{ color: {p.text3}; font-size: {type_["caption"]}; font-weight: 700; letter-spacing: 1px; }}
+#StatValue {{ font-size: {type_["stat_value"]}; font-weight: 700; color: {p.text}; }}
+#StatLabel {{ color: {p.text2}; font-size: {type_["stat_label"]}; }}
+#StatSub {{ color: {p.text3}; font-size: {type_["stat_sub"]}; }}
+#Mono {{ font-family: {type_["mono"]}; }}
 
 /* ---------- cards ------------------------------------------------------ */
 #Card {{
-    background: {p.surface}; border: 1px solid {p.border_soft}; border-radius: 14px;
+    background: {p.surface}; border: 1px solid {p.border_soft}; border-radius: 12px;
 }}
 #Card[tone="accent"] {{ border-color: {p.accent_border}; }}
 #Card[tone="warning"] {{ border-color: {p.warning_border}; }}
@@ -245,7 +277,7 @@ QFrame#VLine {{ background: {p.border_soft}; max-width: 1px; min-width: 1px; bor
 QPushButton {{
     background: {p.elevated}; color: {p.text}; border: 1px solid {p.border};
     border-radius: 8px; padding: 7px 13px; font-weight: 500;
-    font-size: {pt(9.3)};
+    font-size: {type_["label"]};
 }}
 QPushButton:hover {{ background: {p.elevated2}; border-color: {p.border_strong}; }}
 QPushButton:pressed {{ background: {p.surface}; }}
@@ -258,6 +290,14 @@ QPushButton[variant="primary"]:hover {{ background: {p.accent_hover}; border-col
 QPushButton[variant="primary"]:pressed {{ background: {p.accent_pressed}; border-color: {p.accent_pressed}; }}
 QPushButton[variant="primary"]:disabled {{
     background: {p.elevated}; color: {p.text3}; border-color: {p.border_soft};
+}}
+QPushButton[variant="secondary"] {{
+    background: {p.elevated}; color: {p.text}; border: 1px solid {p.border}; font-weight: 600;
+}}
+QPushButton[variant="secondary"]:hover {{ background: {p.elevated2}; border-color: {p.border_strong}; }}
+QPushButton[variant="secondary"]:pressed {{ background: {p.surface}; }}
+QPushButton[variant="secondary"]:disabled {{
+    background: {p.surface}; color: {p.text3}; border-color: {p.border_soft};
 }}
 QPushButton[variant="subtle"] {{
     background: {p.accent_soft}; color: {p.accent_hover}; border: 1px solid transparent; font-weight: 600;
@@ -281,11 +321,11 @@ QPushButton[variant="link"] {{
 }}
 QPushButton[variant="link"]:hover {{ color: {p.accent}; }}
 QPushButton[variant="link"]:disabled {{ color: {p.text3}; }}
-QPushButton[size="sm"] {{ padding: 3px 9px; border-radius: 7px; font-size: {pt(8.6)}; }}
+QPushButton[size="sm"] {{ padding: 4px 10px; border-radius: 7px; font-size: {type_["caption"]}; }}
 QPushButton[size="icon"] {{ padding: 5px; min-width: 22px; }}
 QPushButton[segment="true"] {{
     background: transparent; border: 1px solid transparent; color: {p.text2};
-    border-radius: 7px; padding: 5px 14px; font-weight: 600; font-size: {pt(9)};
+    border-radius: 7px; padding: 5px 14px; font-weight: 600; font-size: {type_["label"]};
 }}
 QPushButton[segment="true"]:hover {{ color: {p.text}; background: {p.elevated}; }}
 QPushButton[segment="true"]:checked {{ background: {p.elevated2}; color: {p.text}; border-color: {p.border}; }}
@@ -295,13 +335,13 @@ QPushButton[segment="true"]:checked {{ background: {p.elevated2}; color: {p.text
 #SidebarButton {{
     background: transparent; border: 1px solid transparent; border-radius: 9px;
     padding: 9px 11px; text-align: left; color: {p.text2}; font-weight: 500;
-    font-size: {pt(9.5)};
+    font-size: {type_["label"]};
 }}
 #SidebarButton:hover {{ background: {p.elevated}; color: {p.text}; border-color: transparent; }}
 QPushButton[nav="true"] {{
     background: transparent; border: 1px solid transparent; border-radius: 9px;
     padding: 9px 11px; text-align: left; color: {p.text2}; font-weight: 500;
-    font-size: {pt(9.5)};
+    font-size: {type_["label"]};
 }}
 QPushButton[nav="true"]:hover {{ background: {p.elevated}; color: {p.text}; }}
 #SidebarButton[active="true"], QPushButton[nav="true"][active="true"] {{
@@ -324,7 +364,7 @@ QPushButton[rowAction="true"]:hover {{ background: {p.elevated2}; }}
 QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QDoubleSpinBox, QComboBox {{
     background: {p.input_bg}; color: {p.text}; border: 1px solid {p.border};
     border-radius: 8px; padding: 7px 9px; selection-background-color: {p.accent};
-    selection-color: {p.on_accent}; font-size: {pt(9.3)};
+    selection-color: {p.on_accent}; font-size: {type_["label"]};
 }}
 QLineEdit:hover, QPlainTextEdit:hover, QTextEdit:hover, QSpinBox:hover, QDoubleSpinBox:hover, QComboBox:hover {{
     border-color: {p.border_strong};
@@ -371,15 +411,15 @@ QLineEdit#SearchField {{ padding-left: 30px; }}
     background: {p.surface}; border: 1px solid {p.border}; border-radius: 14px;
 }}
 #ComposerEdit {{
-    background: transparent; border: none; padding: 0px; font-size: {pt(10)};
+    background: transparent; border: none; padding: 0px; font-size: {type_["label"]};
 }}
 #ComposerEdit:focus {{ border: none; }}
-#ComposerHint {{ color: {p.text3}; font-size: {pt(8.2)}; }}
+#ComposerHint {{ color: {p.text3}; font-size: {type_["muted_small"]}; }}
 
 /* ---------- pills / banners ------------------------------------------- */
 #Pill {{
     background: {p.elevated}; color: {p.text2}; border: 1px solid {p.border_soft};
-    border-radius: 10px; padding: 3px 9px; font-size: {pt(8.4)}; font-weight: 600;
+    border-radius: 10px; padding: 3px 9px; font-size: {type_["caption"]}; font-weight: 600;
 }}
 #Pill[tone="accent"] {{ background: {p.accent_soft}; color: {p.accent_hover}; border-color: {p.accent_border}; }}
 #Pill[tone="success"] {{ background: {p.success_soft}; color: {p.success}; border-color: {p.success_border}; }}
@@ -391,12 +431,12 @@ QLineEdit#SearchField {{ padding-left: 30px; }}
 #Banner[tone="warning"] {{ background: {p.warning_soft}; border-color: {p.warning_border}; }}
 #Banner[tone="error"] {{ background: {p.danger_soft}; border-color: {p.danger_border}; }}
 #Banner[tone="success"] {{ background: {p.success_soft}; border-color: {p.success_border}; }}
-#BannerText {{ color: {p.text}; font-size: {pt(9.2)}; }}
-#InlineError {{ color: {p.danger}; font-size: {pt(8.8)}; }}
-#InlineOk {{ color: {p.success}; font-size: {pt(8.8)}; }}
+#BannerText {{ color: {p.text}; font-size: {type_["muted"]}; }}
+#InlineError {{ color: {p.danger}; font-size: {type_["muted_small"]}; }}
+#InlineOk {{ color: {p.success}; font-size: {type_["muted_small"]}; }}
 #Toast {{
     background: {p.elevated}; color: {p.text}; border: 1px solid {p.border_strong};
-    border-radius: 11px; padding: 10px 16px; font-size: {pt(9.5)}; font-weight: 500;
+    border-radius: 11px; padding: 10px 16px; font-size: {type_["label"]}; font-weight: 500;
 }}
 #Toast[tone="success"] {{ border-color: {p.success_border}; }}
 #Toast[tone="error"] {{ border-color: {p.danger_border}; }}
@@ -409,7 +449,7 @@ QTableWidget, QTableView {{
     alternate-background-color: transparent;
 }}
 QTableWidget::item, QTableView::item {{
-    padding: 8px 10px; border: none; border-bottom: 1px solid {p.border_soft};
+    padding: 6px 10px; border: none; border-bottom: 1px solid {p.border_soft};
 }}
 QTableWidget::item:selected, QTableView::item:selected {{
     background: {p.accent_soft2}; color: {p.text};
@@ -418,7 +458,7 @@ QTableWidget::item:hover, QTableView::item:hover {{ background: {p.elevated}; }}
 QHeaderView {{ background: transparent; border: none; }}
 QHeaderView::section {{
     background: transparent; color: {p.text3}; border: none; border-bottom: 1px solid {p.border_soft};
-    padding: 8px 10px; font-size: {pt(8.2)}; font-weight: 700; text-align: left;
+    padding: 6px 10px; font-size: {type_["caption"]}; font-weight: 700; text-align: left;
 }}
 QTableCornerButton::section {{ background: transparent; border: none; }}
 QListWidget {{
@@ -432,7 +472,7 @@ QTabWidget::pane {{ border: none; background: transparent; top: -1px; }}
 QTabBar {{ background: transparent; }}
 QTabBar::tab {{
     background: transparent; color: {p.text2}; border: none; border-bottom: 2px solid transparent;
-    padding: 7px 14px; margin-right: 4px; font-weight: 600; font-size: {pt(9)}; min-width: 60px;
+    padding: 7px 14px; margin-right: 4px; font-weight: 600; font-size: {type_["label"]}; min-width: 60px;
 }}
 QTabBar::tab:hover {{ color: {p.text}; }}
 QTabBar::tab:selected {{ color: {p.text}; border-bottom: 2px solid {p.accent}; }}
@@ -463,7 +503,7 @@ QMenu {{
     background: {p.elevated}; color: {p.text}; border: 1px solid {p.border};
     border-radius: 9px; padding: 6px;
 }}
-QMenu::item {{ padding: 6px 14px 6px 10px; border-radius: 6px; font-size: {pt(9.2)}; }}
+QMenu::item {{ padding: 6px 14px 6px 10px; border-radius: 6px; font-size: {type_["muted"]}; }}
 QMenu::item:selected {{ background: {p.accent_soft2}; }}
 QMenu::separator {{ height: 1px; background: {p.border_soft}; margin: 5px 6px; }}
 QMessageBox, QInputDialog, QFileDialog {{ background: {p.bg}; }}
@@ -484,14 +524,14 @@ QScrollArea#ChatScroll > QWidget > QWidget {{ background: transparent; }}
 
 /* ---------- sidebar ---------------------------------------------------- */
 #Sidebar {{ background: {p.sidebar}; border-right: 1px solid {p.border_soft}; }}
-#BrandTitle {{ font-size: {pt(11.5)}; font-weight: 700; color: {p.text}; }}
-#BrandSub {{ font-size: {pt(8)}; color: {p.text3}; }}
-#SidebarSection {{ color: {p.text3}; font-size: {pt(7.5)}; font-weight: 700; letter-spacing: 1.2px; }}
+#BrandTitle {{ font-size: {type_["card"]}; font-weight: 700; color: {p.text}; }}
+#BrandSub {{ font-size: {type_["caption"]}; color: {p.text3}; }}
+#SidebarSection {{ color: {p.text3}; font-size: {type_["caption"]}; font-weight: 700; letter-spacing: 1.2px; }}
 #LoadedCard {{
     background: {p.surface}; border: 1px solid {p.border_soft}; border-radius: 12px;
 }}
 #LoadedCard:hover {{ border-color: {p.border}; background: {p.elevated}; }}
-#SidebarFooter {{ color: {p.text3}; font-size: {pt(8)}; }}
+#SidebarFooter {{ color: {p.text3}; font-size: {type_["caption"]}; }}
 
 /* ---------- chat ------------------------------------------------------- */
 #UserBubble {{ background: {p.accent_soft}; border: 1px solid {p.accent_soft2}; border-radius: 14px; }}
@@ -506,11 +546,11 @@ QScrollArea#ChatScroll > QWidget > QWidget {{ background: transparent; }}
 #ChatRightPanel {{ background: {p.surface}; border: 1px solid {p.border_soft}; border-radius: 14px; }}
 #ChatTopBar {{ background: transparent; }}
 #ComposerBar {{ background: transparent; }}
-#UserLabel {{ color: {p.text2}; font-size: {pt(8.2)}; font-weight: 600; }}
-#StatsLine {{ color: {p.text3}; font-size: {pt(8.2)}; }}
+#UserLabel {{ color: {p.text2}; font-size: {type_["muted_small"]}; font-weight: 600; }}
+#StatsLine {{ color: {p.text3}; font-size: {type_["muted_small"]}; }}
 #EditBar {{ background: {p.warning_soft}; border: 1px solid {p.warning_border}; border-radius: 8px; }}
-#WelcomeTitle {{ font-size: {pt(18)}; font-weight: 700; }}
-#WelcomeText {{ color: {p.text2}; font-size: {pt(9.8)}; }}
+#WelcomeTitle {{ font-size: {type_["heading"]}; font-weight: 700; }}
+#WelcomeText {{ color: {p.text2}; font-size: {type_["muted"]}; }}
 #Suggestion {{
     background: {p.surface}; border: 1px solid {p.border_soft}; border-radius: 10px;
     padding: 10px 12px; text-align: left; color: {p.text}; font-weight: 500;
@@ -518,20 +558,20 @@ QScrollArea#ChatScroll > QWidget > QWidget {{ background: transparent; }}
 #Suggestion:hover {{ border-color: {p.accent_border}; background: {p.elevated}; }}
 #LogView {{
     background: {p.bg}; border: 1px solid {p.border_soft}; border-radius: 10px; padding: 8px;
-    font-family: "Cascadia Mono", "Consolas", "Courier New", monospace; font-size: {pt(8.6)};
+    font-family: {type_["mono"]}; font-size: {type_["muted_small"]};
 }}
 #CodeBlockView {{
     background: {p.bg}; border: 1px solid {p.border_soft}; border-radius: 10px; padding: 10px;
-    font-family: "Cascadia Mono", "Consolas", "Courier New", monospace; font-size: {pt(8.6)};
+    font-family: {type_["mono"]}; font-size: {type_["muted_small"]};
 }}
-#EmptyTitle {{ font-size: {pt(13)}; font-weight: 600; color: {p.text}; }}
-#EmptyText {{ font-size: {pt(9.3)}; color: {p.text2}; }}
+#EmptyTitle {{ font-size: {type_["card"]}; font-weight: 600; color: {p.text}; }}
+#EmptyText {{ font-size: {type_["muted"]}; color: {p.text2}; }}
 #StepNumber {{
     background: {p.accent_soft}; color: {p.accent_hover}; border-radius: 12px;
-    font-weight: 700; font-size: {pt(9)}; min-width: 24px; max-width: 24px; min-height: 24px;
+    font-weight: 700; font-size: {type_["caption"]}; min-width: 24px; max-width: 24px; min-height: 24px;
     max-height: 24px;
 }}
-#WizardTitle {{ font-size: {pt(22)}; font-weight: 700; color: {p.text}; }}
-#WizardText {{ color: {p.text2}; font-size: {pt(10)}; }}
+#WizardTitle {{ font-size: {type_["display"]}; font-weight: 700; color: {p.text}; }}
+#WizardText {{ color: {p.text2}; font-size: {type_["muted"]}; }}
 #WizardPanel {{ background: {p.surface}; border: 1px solid {p.border_soft}; border-radius: 14px; }}
 """

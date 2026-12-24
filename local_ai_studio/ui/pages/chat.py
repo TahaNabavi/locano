@@ -397,6 +397,8 @@ class ChatPage(QWidget):
         self.sidebar = QFrame()
         self.sidebar.setObjectName("ChatSidebar")
         self.sidebar.setFixedWidth(264)
+        self.sidebar.setProperty("collapsed", "false")
+        self._sidebar_collapsed = False
         sb = QVBoxLayout(self.sidebar)
         sb.setContentsMargins(12, 12, 12, 12)
         sb.setSpacing(9)
@@ -409,6 +411,10 @@ class ChatPage(QWidget):
         self.new_btn = make_button("New chat", variant="subtle", icon_name="plus", small=True, tooltip="Start a new chat (Ctrl+N)")
         self.new_btn.clicked.connect(self.new_chat)
         sb_top.addWidget(self.new_btn)
+        self.sidebar_toggle_btn = icon_button("chevron-left", "Collapse conversations sidebar", variant="ghost", button_size=24, size=13)
+        self.sidebar_toggle_btn.setProperty("collapsed", "false")
+        self.sidebar_toggle_btn.clicked.connect(self._toggle_history_sidebar)
+        sb_top.addWidget(self.sidebar_toggle_btn)
         sb.addLayout(sb_top)
 
         self.search = SearchField("Search conversations")
@@ -592,6 +598,8 @@ class ChatPage(QWidget):
         self.right_scroll.setFrameShape(QFrame.NoFrame)
         self.right_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.right_scroll.setFixedWidth(312)
+        self.right_scroll.setProperty("collapsed", "false")
+        self._right_panel_collapsed = False
         self.right_panel = QFrame()
         self.right_panel.setObjectName("ChatRightPanel")
         rp = QVBoxLayout(self.right_panel)
@@ -654,6 +662,15 @@ class ChatPage(QWidget):
         self._refresh_model_state()
         self._refresh_history()
         self.composer.setFocus()
+
+    def resizeEvent(self, event: Any) -> None:
+        super().resizeEvent(event)
+        # Auto-collapse secondary panels on narrow windows
+        narrow = self.width() < 1100
+        if narrow and not self._sidebar_collapsed:
+            self._toggle_history_sidebar()
+        elif not narrow and self._sidebar_collapsed:
+            self._toggle_history_sidebar()
 
     def on_theme_changed(self) -> None:
         refresh_icons(self)
@@ -967,9 +984,30 @@ class ChatPage(QWidget):
 
     def _toggle_settings_panel(self, visible: bool) -> None:
         self.right_scroll.setVisible(visible)
+        self._right_panel_collapsed = not visible
+        self.right_scroll.setProperty("collapsed", "true" if not visible else "false")
         set_prop(self.settings_toggle, "active", "true" if visible else "false")
+        self._adjust_panel_widths()
 
     # ================================================================== model state
+
+    def _toggle_history_sidebar(self) -> None:
+        self._sidebar_collapsed = not self._sidebar_collapsed
+        self.sidebar.setProperty("collapsed", "true" if self._sidebar_collapsed else "false")
+        self.sidebar_toggle_btn.setProperty("collapsed", "true" if self._sidebar_collapsed else "false")
+        self.sidebar_toggle_btn.setIcon(icon("chevron-right" if self._sidebar_collapsed else "chevron-left", active_palette().text2, 13))
+        self.sidebar_toggle_btn.setToolTip("Expand conversations" if self._sidebar_collapsed else "Collapse conversations")
+        self.sidebar.setFixedWidth(56 if self._sidebar_collapsed else 264)
+        repolish(self.sidebar)
+        repolish(self.sidebar_toggle_btn)
+        self._adjust_panel_widths()
+
+    def _adjust_panel_widths(self) -> None:
+        """Adjust fixed panel widths based on collapsed state."""
+        if hasattr(self, "sidebar"):
+            self.sidebar.setFixedWidth(56 if self._sidebar_collapsed else 264)
+        if hasattr(self, "right_scroll") and not self._right_panel_collapsed:
+            self.right_scroll.setFixedWidth(312)
 
     def _refresh_model_state(self, *_args: Any) -> None:
         ctx = self.ctx

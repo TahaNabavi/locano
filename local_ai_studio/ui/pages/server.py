@@ -50,8 +50,8 @@ class ServerPage(QWidget):
         self._uptime_timer.timeout.connect(self._tick_uptime)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(24, 20, 24, 18)
-        root.setSpacing(12)
+        root.setContentsMargins(20, 16, 20, 16)
+        root.setSpacing(10)
 
         self.header = PageHeader(
             "Server",
@@ -117,7 +117,7 @@ class ServerPage(QWidget):
         for row, (key, title) in enumerate(facts):
             key_label = QLabel(title)
             key_label.setObjectName("Muted")
-            key_label.setFixedWidth(118)
+            key_label.setFixedWidth(110)
             key_label.setAlignment(Qt.AlignLeft | Qt.AlignTop)
             value = QLabel("—")
             value.setWordWrap(True)

@@ -71,8 +71,8 @@ class SettingsPage(QWidget):
         self._saved_timer.timeout.connect(self._reset_saved_pill)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(24, 20, 24, 18)
-        root.setSpacing(12)
+        root.setContentsMargins(20, 16, 20, 16)
+        root.setSpacing(10)
 
         self.header = PageHeader(
             "Settings",
@@ -88,7 +88,8 @@ class SettingsPage(QWidget):
 
         # ---- left category navigation ------------------------------------------------
         nav_host = QWidget()
-        nav_host.setFixedWidth(214)
+        nav_host.setMinimumWidth(180)
+        nav_host.setMaximumWidth(260)
         nav = QVBoxLayout(nav_host)
         nav.setContentsMargins(0, 0, 0, 0)
         nav.setSpacing(4)

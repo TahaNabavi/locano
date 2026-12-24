@@ -71,7 +71,7 @@ class MainWindow(QMainWindow):
 
         self.setWindowTitle(APP_NAME)
         self.setWindowIcon(app_icon())
-        self.setMinimumSize(QSize(1140, 740))
+        self.setMinimumSize(QSize(960, 640))
         self.resize(1400, 900)
 
         central = QWidget(self)
@@ -152,6 +152,7 @@ class MainWindow(QMainWindow):
         sidebar = QFrame()
         sidebar.setObjectName("Sidebar")
         sidebar.setFixedWidth(252)
+        sidebar.setProperty("collapsed", "false")
         root.addWidget(sidebar)
         layout = QVBoxLayout(sidebar)
         layout.setContentsMargins(14, 16, 14, 12)
@@ -250,6 +251,19 @@ class MainWindow(QMainWindow):
         footer.setAlignment(Qt.AlignCenter)
         layout.addWidget(footer)
 
+        # Collapse toggle button (shown when sidebar is collapsed)
+        self.sidebar_toggle = QPushButton()
+        self.sidebar_toggle.setFixedSize(32, 32)
+        self.sidebar_toggle.setCursor(Qt.PointingHandCursor)
+        self.sidebar_toggle.setToolTip("Collapse sidebar")
+        self.sidebar_toggle.setProperty("variant", "ghost")
+        self.sidebar_toggle.clicked.connect(self._toggle_sidebar)
+        root.addWidget(self.sidebar_toggle)
+        self.sidebar_toggle.hide()
+
+        self.sidebar = sidebar
+        self.sidebar_layout = layout
+
     def _make_nav_button(self, key: str, label: str, icon_name: str, shortcut: str) -> QPushButton:
         btn = QPushButton(f"  {label}")
         btn.setObjectName("SidebarButton")
@@ -262,6 +276,40 @@ class MainWindow(QMainWindow):
         btn.clicked.connect(lambda _checked=False, k=key: self.navigate(k))
         self.nav_icons[key] = (icon_name, label)
         return btn
+
+    def _toggle_sidebar(self) -> None:
+        collapsed = self.sidebar.property("collapsed") == "true"
+        self._set_sidebar_collapsed(not collapsed)
+
+    def _set_sidebar_collapsed(self, collapsed: bool) -> None:
+        self.sidebar.setProperty("collapsed", "true" if collapsed else "false")
+        self.sidebar.setFixedWidth(60 if collapsed else 252)
+        p = active_palette()
+        full_w = 252
+        collapsed_w = 60
+        for key, btn in self.nav_buttons.items():
+            icon_name, label = self.nav_icons[key]
+            active = key == self._current_page
+            btn.setText("" if collapsed else f"  {label}")
+            btn.setIcon(icon(icon_name, p.accent_hover if active else p.text2, 17))
+            btn.setIconSize(QSize(17, 17))
+            btn.setFixedSize(collapsed_w if collapsed else full_w, 36)
+        self.new_chat_btn.setText("" if collapsed else "New chat")
+        self.new_chat_btn.setFixedSize(collapsed_w if collapsed else full_w, 36)
+        self.sidebar_toggle.setToolTip("Expand sidebar" if collapsed else "Collapse sidebar")
+        self.sidebar_toggle.setIcon(icon("chevron-right" if collapsed else "chevron-left", p.text2, 14))
+        self.sidebar_toggle.show()
+        self.loaded_card.setVisible(not collapsed)
+        self.gpu_row.setVisible(not collapsed)
+        self.server_row.setVisible(not collapsed)
+        for key, btn in self.nav_buttons.items():
+            if key == "settings":
+                btn.setText("" if collapsed else "Settings")
+                btn.setFixedSize(collapsed_w if collapsed else full_w, 36)
+        repolish(self.sidebar)
+        repolish(self.new_chat_btn)
+        for btn in self.nav_buttons.values():
+            repolish(btn)
 
     def _status_row(self, icon_name: str) -> QWidget:
         row = QWidget()
@@ -494,11 +542,19 @@ class MainWindow(QMainWindow):
         self.logo_label.setPixmap(draw_logo(40))
         p = palette
         self.new_chat_btn.setIcon(icon("plus", p.on_accent, 17))
+        collapsed = self.sidebar.property("collapsed") == "true" if hasattr(self, "sidebar") else False
+        full_w = 252
+        collapsed_w = 60
         for key, btn in self.nav_buttons.items():
             icon_name, _label = self.nav_icons[key]
             active = key == self._current_page
             set_prop(btn, "active", "true" if active else "false")
             btn.setIcon(icon(icon_name, p.accent_hover if active else p.text2, 17))
+            btn.setText("" if collapsed else f"  {_label}")
+            btn.setFixedSize(collapsed_w if collapsed else full_w, 36)
+        if hasattr(self, "new_chat_btn"):
+            self.new_chat_btn.setText("" if collapsed else "New chat")
+            self.new_chat_btn.setFixedSize(collapsed_w if collapsed else full_w, 36)
         self._refresh_status_rows()
         self._refresh_tray_icon()
         refresh_icons(self)
@@ -513,12 +569,20 @@ class MainWindow(QMainWindow):
 
     def _refresh_nav_state(self) -> None:
         p = active_palette()
+        collapsed = self.sidebar.property("collapsed") == "true" if hasattr(self, "sidebar") else False
+        full_w = 252
+        collapsed_w = 60
         for key, btn in self.nav_buttons.items():
             active = key == self._current_page
             btn.setChecked(active)
             set_prop(btn, "active", "true" if active else "false")
             icon_name, _label = self.nav_icons[key]
             btn.setIcon(icon(icon_name, p.accent_hover if active else p.text2, 17))
+            btn.setText("" if collapsed else f"  {_label}")
+            btn.setFixedSize(collapsed_w if collapsed else full_w, 36)
+        if hasattr(self, "new_chat_btn"):
+            self.new_chat_btn.setText("" if collapsed else "New chat")
+            self.new_chat_btn.setFixedSize(collapsed_w if collapsed else full_w, 36)
 
     def _on_settings_changed(self, _settings: Any) -> None:
         self._refresh_chrome()
@@ -665,6 +729,14 @@ class MainWindow(QMainWindow):
                     max(12, (parent.width() - self.toast.width()) // 2),
                     max(12, parent.height() - self.toast.height() - 28),
                 )
+        # Auto-collapse sidebar on narrow windows
+        if hasattr(self, "sidebar"):
+            narrow = self.width() < 1280
+            currently = self.sidebar.property("collapsed") == "true"
+            if narrow and not currently:
+                self._set_sidebar_collapsed(True)
+            elif not narrow and currently:
+                self._set_sidebar_collapsed(False)
 
     def changeEvent(self, event: Any) -> None:
         super().changeEvent(event)

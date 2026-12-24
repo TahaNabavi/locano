@@ -220,7 +220,7 @@ class DownloadsView(QWidget):
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(16)
+        root.setSpacing(12)
 
         # ---- discovery card --------------------------------------------------------
         self.discovery = Card(
@@ -270,8 +270,7 @@ class DownloadsView(QWidget):
 
         # stack: 0 search results / prompt, 1 loading, 2 repo files
         self.stack = QStackedWidget()
-        self.stack.setMinimumHeight(238)
-        self.stack.setMaximumHeight(310)
+        self.stack.setMinimumHeight(200)
         self.discovery.body.addWidget(self.stack)
 
         # page 0: prompt + search results table (table hidden until results exist)
@@ -416,7 +415,7 @@ class DownloadsView(QWidget):
         self.queue_scroll.setWidgetResizable(True)
         self.queue_scroll.setFrameShape(QFrame.NoFrame)
         self.queue_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.queue_scroll.setMinimumHeight(120)
+        self.queue_scroll.setMinimumHeight(100)
         self.queue_host = QWidget()
         self.queue_layout = QVBoxLayout(self.queue_host)
         self.queue_layout.setContentsMargins(0, 0, 4, 0)
