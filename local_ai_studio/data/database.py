@@ -18,7 +18,7 @@ from ..paths import database_file
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 3
 
 _MIGRATION_1 = """
 CREATE TABLE IF NOT EXISTS conversations (
@@ -132,6 +132,81 @@ CREATE TABLE IF NOT EXISTS meta (
 );
 """
 
+_MIGRATION_2 = """
+CREATE TABLE IF NOT EXISTS runtime_instances (
+    instance_id TEXT PRIMARY KEY,
+    model_id TEXT NOT NULL DEFAULT '',
+    model_name TEXT NOT NULL DEFAULT '',
+    model_path TEXT NOT NULL,
+    backend_id TEXT NOT NULL DEFAULT 'llama_cpp',
+    executable TEXT NOT NULL DEFAULT '',
+    host TEXT NOT NULL DEFAULT '127.0.0.1',
+    port INTEGER NOT NULL DEFAULT 8080,
+    port_auto INTEGER NOT NULL DEFAULT 0,
+    args_json TEXT NOT NULL DEFAULT '[]',
+    generation_config_json TEXT NOT NULL DEFAULT '{}',
+    pid INTEGER,
+    started_at REAL,
+    last_activity_at REAL,
+    status TEXT NOT NULL DEFAULT 'stopped',
+    health_status TEXT NOT NULL DEFAULT 'unknown',
+    health_detail TEXT NOT NULL DEFAULT '',
+    last_error TEXT NOT NULL DEFAULT '',
+    status_detail TEXT NOT NULL DEFAULT '',
+    exit_code INTEGER,
+    is_primary INTEGER NOT NULL DEFAULT 0,
+    owned_process INTEGER NOT NULL DEFAULT 0,
+    created_at REAL NOT NULL DEFAULT 0,
+    updated_at REAL NOT NULL DEFAULT 0
+);
+"""
+
+
+_MIGRATION_3 = """
+CREATE TABLE IF NOT EXISTS runtime_budgets (
+    instance_id TEXT PRIMARY KEY,
+    max_ram_bytes INTEGER NOT NULL DEFAULT 0,
+    soft_vram_bytes INTEGER NOT NULL DEFAULT 0,
+    max_context_length INTEGER NOT NULL DEFAULT 0,
+    cpu_threads INTEGER NOT NULL DEFAULT 0,
+    gpu_offload INTEGER NOT NULL DEFAULT -1,
+    min_free_ram_bytes INTEGER NOT NULL DEFAULT 0,
+    priority TEXT NOT NULL DEFAULT 'normal',
+    protected INTEGER NOT NULL DEFAULT 0,
+    updated_at REAL NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS resource_settings (
+    key TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL DEFAULT '{}',
+    updated_at REAL NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS resource_alerts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts REAL NOT NULL,
+    severity TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    resource TEXT NOT NULL,
+    instance_id TEXT NOT NULL DEFAULT '',
+    message TEXT NOT NULL DEFAULT '',
+    actual REAL,
+    threshold REAL,
+    unit TEXT NOT NULL DEFAULT '',
+    suggestion TEXT NOT NULL DEFAULT '',
+    dedupe_key TEXT NOT NULL DEFAULT '',
+    acknowledged INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_resource_alerts_ts ON resource_alerts(ts DESC);
+CREATE TABLE IF NOT EXISTS resource_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts REAL NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'global',
+    instance_id TEXT NOT NULL DEFAULT '',
+    json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_resource_history_ts ON resource_history(ts DESC);
+CREATE INDEX IF NOT EXISTS idx_resource_history_instance ON resource_history(instance_id, ts DESC);
+"""
+
 
 class Database:
     def __init__(self, path: Path | None = None) -> None:
@@ -153,8 +228,19 @@ class Database:
             version = self._conn.execute("PRAGMA user_version").fetchone()[0]
             if version < 1:
                 self._conn.executescript(_MIGRATION_1)
-                self._conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-                log.info("Database schema created at %s", self.path)
+                self._conn.execute("PRAGMA user_version = 1")
+                version = 1
+                log.info("Database schema migrated to version 1 at %s", self.path)
+            if version < 2:
+                self._conn.executescript(_MIGRATION_2)
+                self._conn.execute("PRAGMA user_version = 2")
+                log.info("Database schema migrated to version 2 at %s", self.path)
+                version = 2
+            if version < 3:
+                self._conn.executescript(_MIGRATION_3)
+                self._conn.execute("PRAGMA user_version = 3")
+                log.info("Database schema migrated to version 3 at %s", self.path)
+                version = 3
 
     def execute(self, sql: str, params: Iterable[Any] = ()) -> sqlite3.Cursor:
         with self._lock:

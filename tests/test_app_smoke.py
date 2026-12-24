@@ -63,7 +63,7 @@ def test_full_ui_smoke_test(tmp_path: Path):
     assert "library: models=0 loadable=0" in report
     assert "theme switch: ok" in report
 
-    for page in ("overview", "models", "chat", "playground", "server", "performance", "settings"):
+    for page in ("overview", "models", "chat", "playground", "server", "runtime", "performance", "settings"):
         assert f"page {page}:" in report
         assert "rendered" in report
 

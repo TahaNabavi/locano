@@ -411,14 +411,46 @@ class InferenceTracker(QObject):
         self._history: deque[dict[str, Any]] = deque(maxlen=40)
         self._last_result: dict[str, Any] | None = None
         self._last_prompt_tps: float | None = None
+        self._instance_resolver: Any = None
+        self._activity_handler: Any = None
 
-    def request_started(self, kind: str, model: str) -> int:
+    def set_instance_resolver(self, resolver: Any) -> None:
+        """Optional callback ``resolver(kind, model) -> instance_id``."""
+        self._instance_resolver = resolver
+
+    def set_activity_handler(self, handler: Any) -> None:
+        """Optional callback ``handler(event, instance_id, model)`` on start/finish."""
+        self._activity_handler = handler
+
+    def _notify_activity(self, event: str, instance_id: str, model: str) -> None:
+        handler = self._activity_handler
+        if handler is None:
+            return
+        try:
+            handler(event, instance_id, model)
+        except Exception:
+            pass
+
+    def request_started(self, kind: str, model: str, instance_id: str | None = None) -> int:
+        resolved = str(instance_id or "")
+        if not resolved and self._instance_resolver is not None:
+            try:
+                resolved = str(self._instance_resolver(kind, model) or "")
+            except Exception:
+                resolved = ""
         with self._lock:
             handle = self._next_id
             self._next_id += 1
-            self._active[handle] = {"kind": kind, "model": model, "started": time.time(), "chunks": 0}
+            self._active[handle] = {
+                "kind": kind,
+                "model": model,
+                "instance_id": resolved,
+                "started": time.time(),
+                "chunks": 0,
+            }
             snapshot = self._snapshot_locked()
         self.activity_changed.emit(snapshot)
+        self._notify_activity("started", resolved, model)
         return handle
 
     def request_chunk(self, handle: int, count: int = 1) -> None:
@@ -442,7 +474,9 @@ class InferenceTracker(QObject):
     def request_finished(self, handle: int, result: Any) -> None:
         now = time.time()
         with self._lock:
-            entry = self._active.pop(handle, None) or {"kind": "chat", "model": "", "started": now, "chunks": 0}
+            entry = self._active.pop(handle, None) or {
+                "kind": "chat", "model": "", "instance_id": "", "started": now, "chunks": 0
+            }
             record = {
                 "ts": now,
                 "kind": entry["kind"],
@@ -467,6 +501,9 @@ class InferenceTracker(QObject):
                 self._recent_chunks.clear()
             snapshot = self._snapshot_locked()
         self.activity_changed.emit(snapshot)
+        self._notify_activity(
+            "finished", str(entry.get("instance_id") or ""), str(entry.get("model") or "")
+        )
 
     def _compute_live_tps(self, now: float, window_s: float = 1.5) -> float:
         cutoff = now - window_s
@@ -480,16 +517,34 @@ class InferenceTracker(QObject):
 
     def _snapshot_locked(self) -> dict[str, Any]:
         kinds: dict[str, int] = {}
+        by_instance: dict[str, int] = {}
+        unattributed = 0
         for entry in self._active.values():
             kinds[entry["kind"]] = kinds.get(entry["kind"], 0) + 1
+            iid = str(entry.get("instance_id") or "")
+            if iid:
+                by_instance[iid] = by_instance.get(iid, 0) + 1
+            else:
+                unattributed += 1
         return {
             "active": len(self._active),
             "kinds": kinds,
+            "by_instance": by_instance,
+            "unattributed": unattributed,
             "live_tps": self._live_tps,
             "last_result": self._last_result,
             "last_prompt_tps": self._last_prompt_tps,
             "history": list(self._history),
         }
+
+    def active_by_instance(self) -> dict[str, int]:
+        with self._lock:
+            counts: dict[str, int] = {}
+            for entry in self._active.values():
+                iid = str(entry.get("instance_id") or "")
+                if iid:
+                    counts[iid] = counts.get(iid, 0) + 1
+            return counts
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:

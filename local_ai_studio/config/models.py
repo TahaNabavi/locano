@@ -60,7 +60,7 @@ class StartupSettings(BaseModel):
     close_to_tray: bool = False
     keep_server_on_exit: bool = False
     default_page: Literal[
-        "overview", "models", "chat", "playground", "server", "performance", "neural"
+        "overview", "models", "chat", "playground", "server", "runtime", "performance", "neural"
     ] = "overview"
 
 

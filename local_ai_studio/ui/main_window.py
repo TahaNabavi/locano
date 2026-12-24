@@ -24,6 +24,7 @@ from .pages.neural import NeuralStudioPage
 from .pages.overview import OverviewPage
 from .pages.performance import PerformancePage
 from .pages.playground import PlaygroundPage
+from .pages.runtime import RuntimePage
 from .pages.server import ServerPage
 from .pages.settings import SettingsPage
 from .theme import active_palette, make_stylesheet, set_active_theme
@@ -37,8 +38,9 @@ _NAV_MAIN: list[tuple[str, str, str, str]] = [
     ("chat", "Chat", "chat", "Ctrl+3"),
     ("playground", "Playground", "flask", "Ctrl+4"),
     ("server", "Server", "server", "Ctrl+5"),
-    ("performance", "Performance", "activity", "Ctrl+6"),
-    ("neural", "Neural Studio", "cpu", "Ctrl+7"),
+    ("runtime", "Runtime", "server", "Ctrl+6"),
+    ("performance", "Performance", "activity", "Ctrl+7"),
+    ("neural", "Neural Studio", "cpu", "Ctrl+8"),
 ]
 _NAV_SETTINGS = ("settings", "Settings", "gear", "Ctrl+,")
 _PAGE_ORDER = [k for k, _l, _i, _s in _NAV_MAIN] + ["settings"]
@@ -93,6 +95,7 @@ class MainWindow(QMainWindow):
                 "chat": ChatPage(ctx),
                 "playground": PlaygroundPage(ctx),
                 "server": ServerPage(ctx),
+                "runtime": RuntimePage(ctx),
                 "performance": PerformancePage(ctx),
                 "neural": NeuralStudioPage(ctx),
                 "settings": SettingsPage(ctx),

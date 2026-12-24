@@ -174,6 +174,27 @@ def _default_probe_info(base_url: str, timeout: float = 3.0) -> dict[str, Any]:
     return info
 
 
+def _looks_like_loading_detail(detail: str) -> bool:
+    """True when a failed startup health probe came from a real HTTP response
+    indicating the model is still loading (not an unreachable/refused socket)."""
+    text = str(detail or "").strip().lower()
+    if not text:
+        return False
+    unreachable = (
+        "cannot reach",
+        "timed out",
+        "connection",
+        "refused",
+        "no process",
+        "not listening",
+        "network",
+    )
+    if any(marker in text for marker in unreachable):
+        return False
+    loading_markers = ("load", "starting", "503", "not ready", "initializ", "warm")
+    return any(marker in text for marker in loading_markers)
+
+
 def _extract_error_text(payload: Any) -> str:
     if isinstance(payload, dict):
         err = payload.get("error")
@@ -525,6 +546,7 @@ class ServerManager(QObject):
             deadline = time.monotonic() + runtime.startup_timeout_s
             healthy = False
             last_detail = "Waiting for the server to start…"
+            last_loading_detail = ""
             while time.monotonic() < deadline:
                 if self._stop_requested.is_set():
                     self._terminate_process(proc)
@@ -541,6 +563,14 @@ class ServerManager(QObject):
                     healthy = True
                     break
                 last_detail = result.detail or last_detail
+                if (
+                    _looks_like_loading_detail(result.detail)
+                    and result.detail != last_loading_detail
+                ):
+                    # Real HTTP response (e.g. 503 "Loading model"): surface it so
+                    # the runtime layer can show LOADING without fake timers.
+                    last_loading_detail = result.detail
+                    self.health_changed.emit(False, result.latency_ms, result.detail)
                 self._stop_requested.wait(0.3)
 
             if not healthy:
@@ -774,9 +804,27 @@ class ServerManager(QObject):
     # ---- stop / restart / shutdown -----------------------------------------------------
 
     def _terminate_process(self, proc: subprocess.Popen, grace_s: float = 4.0) -> None:
-        """Terminate then kill a process. Safe to call repeatedly."""
+        """Terminate then kill a process and its descendants. Safe to call repeatedly."""
         if proc.poll() is not None:
             return
+        pid = int(getattr(proc, "pid", 0) or 0)
+        children: list[Any] = []
+        parent_proc: Any | None = None
+        if pid > 1:
+            try:
+                import psutil  # type: ignore
+
+                parent_proc = psutil.Process(pid)
+                children = list(parent_proc.children(recursive=True))
+            except Exception:
+                parent_proc = None
+                children = []
+        # Ask children to exit first so graceful shutdown also cleans up wrappers.
+        for child in children:
+            try:
+                child.terminate()
+            except Exception:
+                pass
         try:
             if os.name == "nt":
                 proc.terminate()
@@ -789,12 +837,30 @@ class ServerManager(QObject):
             pass
         try:
             proc.wait(timeout=grace_s)
-            return
         except subprocess.TimeoutExpired:
             pass
         except Exception:
             pass
+        if proc.poll() is not None:
+            survivors = []
+            for child in children:
+                try:
+                    if child.is_running():
+                        survivors.append(child)
+                except Exception:
+                    pass
+            for child in survivors:
+                try:
+                    child.kill()
+                except Exception:
+                    pass
+            return
         self._append_log("warning", "warning", "llama-server did not exit in time; forcing shutdown.")
+        for child in children:
+            try:
+                child.kill()
+            except Exception:
+                pass
         try:
             if os.name != "nt":
                 try:
@@ -802,6 +868,18 @@ class ServerManager(QObject):
                 except (ProcessLookupError, PermissionError, OSError):
                     proc.kill()
             else:
+                if parent_proc is not None and pid > 1:
+                    try:
+                        subprocess.run(
+                            ["taskkill", "/PID", str(pid), "/T", "/F"],
+                            check=False,
+                            capture_output=True,
+                            text=True,
+                            timeout=8.0,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                        )
+                    except (OSError, subprocess.SubprocessError):
+                        pass
                 proc.kill()
         except OSError:
             pass
@@ -839,6 +917,52 @@ class ServerManager(QObject):
 
     def _reap_orphan(self, proc: subprocess.Popen) -> None:
         self._terminate_process(proc)
+        self._finish_stopped(requested=True)
+
+    def force_stop(self) -> None:
+        """Force-stop the managed process tree immediately (non-blocking).
+
+        Completion still arrives through ``state_changed(STOPPED)`` so the
+        orchestrator and UI follow the normal stop path.
+        """
+        with self._lock:
+            if self._facts.state == STATE_STOPPED and self._proc is None:
+                return
+            if self._facts.state == STATE_ERROR and self._proc is None:
+                self._facts.state = STATE_STOPPED
+                snapshot = dataclasses.replace(self._facts)
+                thread = None
+                proc = None
+            else:
+                self._facts.state = STATE_STOPPING
+                snapshot = dataclasses.replace(self._facts)
+                thread = self._thread
+                proc = self._proc
+        self._stop_requested.set()
+        if proc is not None and proc.poll() is not None:
+            # Process handle already finished; let the lifecycle thread (or the
+            # fallback below) finalize cleaning up facts and signals.
+            pass
+        if snapshot is not None:
+            self.state_changed.emit(STATE_STOPPING)
+            self.facts_changed.emit(snapshot)
+        elif thread is None and proc is None:
+            self._finish_stopped(requested=True)
+            return
+        if thread is not None and thread.is_alive():
+            def worker() -> None:
+                if proc is not None:
+                    try:
+                        self._terminate_process(proc, grace_s=0.15)
+                    except Exception:  # pragma: no cover - defensive
+                        pass
+            threading.Thread(target=worker, name="llama-server-force-stop", daemon=True).start()
+            return
+        if proc is not None:
+            try:
+                self._terminate_process(proc, grace_s=0.15)
+            except Exception:  # pragma: no cover - defensive
+                pass
         self._finish_stopped(requested=True)
 
     def stop_sync(self, timeout: float = 8.0) -> None:

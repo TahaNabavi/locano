@@ -42,6 +42,7 @@ _DEFAULT_PAGES = [
     ("chat", "Chat"),
     ("playground", "Playground"),
     ("server", "Server"),
+    ("runtime", "Runtime"),
     ("performance", "Performance"),
     ("neural", "Neural Studio"),
 ]

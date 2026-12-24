@@ -63,6 +63,11 @@ from .services.server import (
     ServerManager,
 )
 from .services.system import SystemMonitor
+from .services.gpu_providers import NvidiaGpuProvider
+from .services.resource_monitor import ResourceMonitorService
+from .runtime import PRIMARY_INSTANCE_ID, InstanceSpec, InstanceStatus, RuntimeOrchestrator
+from .runtime.budgets import MonitoringSettings
+from .runtime.persistence import ResourceRepository
 from .workers import TaskRunner
 
 log = logging.getLogger(__name__)
@@ -152,6 +157,15 @@ class AppContext(QObject):
         self._probe_capture_busy = False
 
         self.server = ServerManager(self.backend, parent=self)
+        # Central multi-model orchestrator; the legacy single-server manager is
+        # bound as the stable "primary" instance so existing pages keep working.
+        self.runtime = RuntimeOrchestrator(
+            db,
+            self.backend,
+            primary_server=self.server,
+            caps_provider=self._runtime_caps,
+            parent=self,
+        )
         self.downloads = DownloadManager(
             self.download_repo, token_provider=self._hf_token, parent=self
         )
@@ -170,6 +184,35 @@ class AppContext(QObject):
             parent=self,
         )
         self.monitor.set_pid_provider(self._server_pid)
+        # Category 02: per-instance resource attribution, budgets, alerts and
+        # bounded history attach to the existing SystemMonitor sampling loop.
+        self.resource_repo = ResourceRepository(db)
+        self.resource_monitor = ResourceMonitorService(
+            db,
+            self.monitor,
+            instance_provider=self._runtime_instances_for_monitor,
+            budgets_provider=self._runtime_budgets_for_monitor,
+            activity_provider=self._tracker_activity,
+            parent=self,
+        )
+        try:
+            if not self.resource_repo.has_setting(ResourceRepository.KEY_MONITORING):
+                seeded = MonitoringSettings(
+                    interval_s=float(perf.refresh_interval_s),
+                    history_retention_s=float(perf.retention_minutes) * 60.0,
+                    sample_gpu=bool(perf.monitor_gpu),
+                )
+                self.resource_monitor.update_settings(monitoring=seeded, persist=False)
+            else:
+                stored = self.resource_monitor.settings
+                self.monitor.set_interval(stored.interval_s)
+                self.monitor.set_retention(stored.history_retention_s)
+        except Exception as exc:
+            log.debug("Could not initialise resource monitoring settings: %s", exc)
+        self.runtime.attach_resource_monitor(self.resource_monitor)
+        self.runtime.set_activity_provider(self._tracker_activity)
+        self.monitor.tracker.set_instance_resolver(self._resolve_tracker_instance)
+        self.monitor.tracker.set_activity_handler(self._on_inference_activity)
         self.tasks = TaskRunner(self)
 
         # Neural Studio event hub: central bus for inference lifecycle events.
@@ -221,6 +264,18 @@ class AppContext(QObject):
         self.monitor.sample_ready.connect(self._on_sample)
         self.monitor.gpu_info_ready.connect(self._on_gpu_info)
 
+    def _runtime_caps(self, executable: str = "") -> BackendCapabilities | None:
+        """Capability provider for the runtime orchestrator."""
+        caps = self.capabilities
+        if caps is None or not caps.ok:
+            return caps
+        target = str(executable or "").strip().strip('"')
+        if target and os.path.normcase(os.path.abspath(target)) != os.path.normcase(
+            os.path.abspath(caps.executable)
+        ):
+            return None
+        return caps
+
     # ------------------------------------------------------------------ tokens / helpers
 
     def _hf_token(self) -> str | None:
@@ -248,6 +303,97 @@ class AppContext(QObject):
         if facts.state in ("starting", "running") and facts.pid:
             return int(facts.pid)
         return None
+
+    # ------------------------------------------------------------------ resource monitoring hooks
+
+    def _runtime_instances_for_monitor(self) -> list[Any]:
+        try:
+            return self.runtime.instances()
+        except Exception:
+            return []
+
+    def _runtime_budgets_for_monitor(self) -> list[Any]:
+        try:
+            return self.runtime.budgets()
+        except Exception:
+            return []
+
+    def _tracker_activity(self) -> dict[str, Any]:
+        try:
+            snapshot = self.monitor.tracker.snapshot()
+        except Exception:
+            return {"active": 0, "by_instance": {}, "unattributed": 0}
+        return {
+            "active": int(snapshot.get("active", 0) or 0),
+            "by_instance": dict(snapshot.get("by_instance") or {}),
+            "unattributed": int(snapshot.get("unattributed", 0) or 0),
+        }
+
+    def _resolve_tracker_instance(self, kind: str, model: str) -> str:
+        """Best-effort mapping from an inference request to a live instance."""
+        try:
+            records = self.runtime.instances()
+        except Exception:
+            records = []
+        live = [
+            r
+            for r in records
+            if r.status_enum
+            in (
+                InstanceStatus.STARTING,
+                InstanceStatus.LOADING,
+                InstanceStatus.READY,
+                InstanceStatus.RUNNING,
+                InstanceStatus.IDLE,
+            )
+        ]
+        needle = str(model or "").strip()
+        if needle:
+            for record in live:
+                candidates = {
+                    record.spec.model_name,
+                    record.spec.model_id,
+                    record.spec.model_path,
+                    Path(record.spec.model_path).stem if record.spec.model_path else "",
+                    record.server_model_id,
+                }
+                if needle in {str(c) for c in candidates if c}:
+                    return record.instance_id
+            lowered = needle.lower()
+            for record in live:
+                names = {
+                    str(record.spec.model_name or "").lower(),
+                    str(record.spec.model_id or "").lower(),
+                    Path(record.spec.model_path).stem.lower() if record.spec.model_path else "",
+                }
+                if lowered in names:
+                    return record.instance_id
+        primary = self.runtime.primary_instance()
+        if primary is not None and primary.status_enum in (
+            InstanceStatus.STARTING,
+            InstanceStatus.LOADING,
+            InstanceStatus.READY,
+            InstanceStatus.RUNNING,
+            InstanceStatus.IDLE,
+        ):
+            return PRIMARY_INSTANCE_ID
+        if len(live) == 1:
+            return live[0].instance_id
+        return ""
+
+    def _on_inference_activity(self, event: str, instance_id: str, model: str) -> None:
+        iid = str(instance_id or "")
+        if not iid and model:
+            try:
+                iid = self._resolve_tracker_instance("", model)
+            except Exception:
+                iid = ""
+        if not iid:
+            return
+        try:
+            self.runtime.note_activity(iid)
+        except Exception:
+            pass
 
     def palette(self):
         from .ui.theme import get_palette
@@ -486,10 +632,19 @@ class AppContext(QObject):
         runtime = self.runtime_for(entry)
         self.pending_load = entry
         try:
-            self.server.start(runtime, caps)
+            self.runtime.start_primary(entry, runtime, caps)
         except Exception:
             self.pending_load = None
             raise
+
+    def _stop_primary(self) -> None:
+        record = self.runtime.primary_instance()
+        if record is not None and record.status_enum.value in (
+            "starting", "loading", "ready", "running", "idle", "stopping", "unknown"
+        ):
+            self.runtime.stop_instance(PRIMARY_INSTANCE_ID)
+        else:
+            self.server.stop()
 
     def switch_model(self, entry: ModelEntry) -> None:
         if self.server.is_active():
@@ -497,14 +652,14 @@ class AppContext(QObject):
                 return
             self._pending_switch = entry
             self.pending_load = None
-            self.server.stop()
+            self._stop_primary()
             return
         self.load_model(entry)
 
     def unload_model(self) -> None:
         self._pending_switch = None
         self.pending_load = None
-        self.server.stop()
+        self._stop_primary()
 
     def kill_port(self) -> tuple[bool, str]:
         """Kill whatever process is occupying the configured inference port.
@@ -527,9 +682,13 @@ class AppContext(QObject):
                 "llama-server has not been validated yet. Open Settings \u2192 Inference and validate the backend."
             )
         # Restart with the current settings (the tooltip promises "current
-        # model and settings"); ServerManager.restart() without arguments
-        # would reuse the runtime from the previous start.
-        self.server.restart(self.runtime_for(entry), caps)
+        # model and settings"); restarting through the orchestrator keeps the
+        # primary instance record and health monitoring in sync.
+        self.runtime.restart_instance(
+            PRIMARY_INSTANCE_ID,
+            runtime_override=self.runtime_for(entry),
+            caps=caps,
+        )
 
     def start_last_model(self) -> None:
         entry = self.last_loaded_entry
@@ -742,6 +901,31 @@ class AppContext(QObject):
             gpu._mode = "none"
             gpu._handles = []
             gpu.info = type(gpu.info)(available=False, reason="GPU monitoring initialising…")
+            try:
+                self.resource_monitor.set_gpu_provider(
+                    NvidiaGpuProvider(reader=gpu, enabled=bool(pn.monitor_gpu))
+                )
+            except Exception as exc:
+                log.debug("Could not reset resource monitor GPU provider: %s", exc)
+        if (
+            po.refresh_interval_s != pn.refresh_interval_s
+            or po.retention_minutes != pn.retention_minutes
+            or po.monitor_gpu != pn.monitor_gpu
+        ):
+            try:
+                current = self.resource_monitor.settings.to_dict()
+                current.update(
+                    {
+                        "interval_s": float(pn.refresh_interval_s),
+                        "history_retention_s": float(pn.retention_minutes) * 60.0,
+                        "sample_gpu": bool(pn.monitor_gpu),
+                    }
+                )
+                self.resource_monitor.update_settings(
+                    monitoring=MonitoringSettings.from_dict(current), persist=True
+                )
+            except Exception as exc:
+                log.debug("Could not persist monitoring settings: %s", exc)
         ao, an = old.general.appearance, new.general.appearance
         if (ao.theme, ao.accent, ao.ui_scale) != (an.theme, an.accent, an.ui_scale):
             self.theme_changed.emit()
@@ -822,11 +1006,12 @@ class AppContext(QObject):
         keep_server = bool(self.settings.general.startup.keep_server_on_exit)
         try:
             if keep_server:
-                log.info("Leaving llama-server running on exit (keep_server_on_exit is enabled)")
+                log.info("Leaving managed runtime processes running on exit (keep_server_on_exit is enabled)")
+                self.runtime.prepare_exit(stop=False)
             else:
-                self.server.shutdown(timeout=6.0)
+                self.runtime.shutdown(timeout=6.0)
         except Exception as exc:
-            log.warning("Error stopping server during shutdown: %s", exc)
+            log.warning("Error stopping runtime instances during shutdown: %s", exc)
         try:
             self.downloads.shutdown(timeout=2.5)
         except Exception as exc:
@@ -841,6 +1026,10 @@ class AppContext(QObject):
             self.monitor.stop()
         except Exception as exc:
             log.warning("Error stopping system monitor: %s", exc)
+        try:
+            self.resource_monitor.close()
+        except Exception as exc:
+            log.warning("Error closing resource monitor persistence: %s", exc)
         try:
             self.tasks.shutdown(1200)
         except Exception:

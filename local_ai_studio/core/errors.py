@@ -31,6 +31,14 @@ class ServerStartError(BackendError):
     pass
 
 
+class InsufficientResourcesError(BackendError):
+    """Raised when the resource scheduler rejects a launch as unsafe."""
+
+    def __init__(self, message: str, decision: object | None = None) -> None:
+        super().__init__(message)
+        self.decision = decision
+
+
 class InferenceError(AppError):
     pass
 
