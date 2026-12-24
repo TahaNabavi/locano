@@ -41,11 +41,8 @@ on:
       build_configuration:
         description: "Build configuration"
         required: false
-        type: choice
+        type: string
         default: Release
-        options:
-          - Release
-          - Debug
       retention_days:
         description: "Artifact retention in days (1-90)"
         required: false
