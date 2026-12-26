@@ -82,6 +82,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Chart x-axis first/last timestamp labels clipping outside the plot rectangle.
 - Sidebar brand title and subtitle truncation at the default width.
 - An invalid `palette(mid)` stylesheet reference on the Overview page.
+- Locano Probe capture enabled as soon as the handshake completed could be reset to
+  disabled by the connect worker finishing diagnostics; capture state transitions are
+  now race-free.
 
 ### Security
 

@@ -291,12 +291,12 @@ def test_connect_success_traverses_all_states(probe_manager, mock_client):
 
     assert _wait_for_state(
         probe_manager,
-        lambda: probe_manager.state() in (PROBE_READY, CAPTURE_DISABLED),
+        lambda: probe_manager.state() == CAPTURE_DISABLED,
         timeout=5.0,
     )
 
-    assert probe_manager.state() in (PROBE_READY, CAPTURE_DISABLED), (
-        f"expected PROBE_READY/CAPTURE_DISABLED, got {probe_manager.state()}"
+    assert probe_manager.state() == CAPTURE_DISABLED, (
+        f"expected CAPTURE_DISABLED after connect, got {probe_manager.state()}"
     )
     assert probe_manager.pid() == 4321
     assert probe_manager.connected()
@@ -307,6 +307,17 @@ def test_connect_success_traverses_all_states(probe_manager, mock_client):
     # Verify we passed through the expected intermediate states.
     # (DISCONNECTED is the initial state set in __init__ before handler connection;
     # CONNECTING through PROBE_READY are all observed during the connect sequence.)
+    # Signals emitted by the connect worker thread are delivered through the
+    # Qt event loop, so pump events until every transition has been observed.
+    expected_states = (
+        CONNECTING, PIPE_CONNECTED, HANDSHAKE_WAITING,
+        HANDSHAKE_COMPLETED, PROBE_READY,
+    )
+    assert _wait_for_state(
+        probe_manager,
+        lambda: all(state in seen_states for state in expected_states),
+        timeout=5.0,
+    ), f"not all states observed, states={seen_states}"
     assert CONNECTING in seen_states, f"CONNECTING not seen, states={seen_states}"
     assert PIPE_CONNECTED in seen_states, f"PIPE_CONNECTED not seen, states={seen_states}"
     assert HANDSHAKE_WAITING in seen_states, f"HANDSHAKE_WAITING not seen, states={seen_states}"
@@ -336,11 +347,12 @@ def test_handshake_delay_still_completes(mock_client):
 
     assert _wait_for_state(
         mgr,
-        lambda: mgr.state() in (PROBE_READY, CAPTURE_DISABLED),
+        lambda: mgr.state() == CAPTURE_DISABLED,
         timeout=5.0,
     )
-    assert mgr.state() in (PROBE_READY, CAPTURE_DISABLED), (
-        f"expected connected state after delayed handshake, got {mgr.state()}"
+    assert mgr.state() == CAPTURE_DISABLED, (
+        f"expected connected state CAPTURE_DISABLED after delayed handshake, "
+        f"got {mgr.state()}"
     )
     assert mgr.handshake_completed()
     mgr.stop()
@@ -657,7 +669,7 @@ def test_real_integration_end_to_end(qapp):
         while time.time() < deadline:
             _process_events()
             st = mgr.state()
-            if st in (HANDSHAKE_COMPLETED, PROBE_READY, CAPTURE_DISABLED, CAPTURE_ENABLED, CAPTURING_TENSORS):
+            if st in (CAPTURE_DISABLED, CAPTURE_ENABLED, CAPTURING_TENSORS):
                 connected = True
                 break
             time.sleep(0.1)

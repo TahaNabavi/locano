@@ -787,12 +787,21 @@ class ProbeIntegrationManager(QObject):
             self._next_retry_at = 0.0
             still_same = self._client is client and not self._closing
             self._connect_in_flight = False
+            # A caller may already have enabled capture as soon as
+            # HANDSHAKE_COMPLETED became visible; never clobber that state.
+            transition_to_disabled = (
+                still_same and self._state == HANDSHAKE_COMPLETED
+            )
         if not still_same:
             return
 
-        self._set_state(CAPTURE_DISABLED)
+        if transition_to_disabled:
+            self._set_state(CAPTURE_DISABLED)
+            detail = "handshake complete, capture disabled"
+        else:
+            detail = "handshake complete"
         self._emit_log("Probe ready", component="probe", pid=self._pid,
-                       operation="connect", detail="handshake complete, capture disabled")
+                       operation="connect", detail=detail)
 
     def _fail_connect(self, reason: str, client: Optional[ProbeIPCClient] = None) -> None:
         """Record a connection failure, clean up, and schedule a retry."""
