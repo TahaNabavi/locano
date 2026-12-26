@@ -310,7 +310,8 @@ Artifact names for version `X.Y.Z`:
 | --- | --- |
 | `Locano-X.Y.Z-Windows-x64-Portable.zip` | Standalone portable package. `LocanoAIStudio.exe`, `_internal\`, `README.txt`, `LICENSE` at the ZIP root. |
 | `Locano-X.Y.Z-Windows-x64-Installer.exe` | Inno Setup 6 installer for Windows x64 containing the same application files. |
-| `SHA256SUMS.txt` | SHA-256 checksums for every uploaded release file (excluding itself and `ARTIFACTS.md`). |
+| `SHA256SUMS.txt` | SHA-256 checksums for the application packages (`Locano-*-Windows-x64-*`); verified before the native Probe assets are staged. |
+| `Locano-Probe-Windows-x64.zip`, `ggml-base.dll`, `Locano-Probe-SHA256.txt` | Optional Locano Probe package and its checksums, built by `build_native_probe.yml` and attached to the release by `release.yml` (verified with the Probe checksum file, not the application `SHA256SUMS.txt`). |
 | `ARTIFACTS.md` | Release artifact manifest generated at publish time: table of files, sizes, SHA-256 hashes, package descriptions and runtime requirements. |
 
 The installer:

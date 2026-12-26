@@ -85,6 +85,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Locano Probe capture enabled as soon as the handshake completed could be reset to
   disabled by the connect worker finishing diagnostics; capture state transitions are
   now race-free.
+- Release publishing: application checksums are verified before the native Probe
+  assets are staged, the Probe checksum file is verified explicitly (LF endings,
+  lowercase SHA-256), and the Probe package's inner `SHA256SUMS.txt` now lists
+  package-relative file names instead of absolute Windows paths.
 
 ### Security
 

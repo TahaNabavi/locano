@@ -185,7 +185,9 @@ against the v1.2.0 code and README:
 | --- | --- | --- |
 | `Locano-1.2.0-Windows-x64-Portable.zip` | Release/Build workflow (`build_windows.py` → `validate_artifacts.py --run-smoke`) | `LocanoAIStudio.exe`, `_internal\`, `LICENSE`, `README.txt` at the ZIP root. |
 | `Locano-1.2.0-Windows-x64-Installer.exe` | Release/Build workflow (Inno Setup 6 via `packaging/locano.iss`), then silent install/smoke/uninstall validation | Per-user Inno Setup installer; same files installed under the chosen directory. |
-| `SHA256SUMS.txt` | `scripts/build/generate_checksums.py` | `<sha256>  <filename>` lines, ASCII, LF; verified in `collect` and again in `publish`. |
+| `SHA256SUMS.txt` | `scripts/build/generate_checksums.py` | `<sha256>  <filename>` lines, ASCII, LF; verified in `collect` and again in `publish` before Probe assets are added. |
+| `Locano-Probe-Windows-x64.zip` | `build_native_probe.yml` Release job | Optional Probe package (`ggml-base.dll`, `manifest.json`, `INSTALL.md`, inner `SHA256SUMS.txt`, optional PDB). |
+| `Locano-Probe-SHA256.txt`, `ggml-base.dll` | `build_native_probe.yml` package job | Top-level Probe checksums and proxy DLL, verified in `publish` with the Probe checksum file. |
 | `ARTIFACTS.md` | `scripts/build/generate_release_notes.py` | Artifact manifest table (files, types, sizes, hashes, package descriptions, requirements). Generated in the publish job and uploaded with the release. |
 | Source code (ZIP / tar.gz) | Generated automatically by GitHub for the tag | Not produced by this workflow. |
 | GitHub release notes | Generated in the publish job | Not a release asset; stored as the release body. |

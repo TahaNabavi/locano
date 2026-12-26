@@ -424,12 +424,21 @@ jobs:
           if (Test-Path $pdb) { Copy-Item $pdb "$pkgDir/locano_probe.pdb" -Force }
           Copy-Item "$root/INSTALL.md" "$pkgDir/INSTALL.md" -Force
 
-          # SHA256SUMS.txt ships inside the package.
+          # SHA256SUMS.txt ships inside the package (lowercase hashes, LF line endings).
           Push-Location $pkgDir
-          Get-ChildItem ggml-base.dll, locano_probe.pdb -ErrorAction SilentlyContinue |
-            ForEach-Object { Get-FileHash $_.Name -Algorithm SHA256 } |
-            ForEach-Object { "$($_.Hash)  $($_.Path)" } |
-            Out-File -FilePath SHA256SUMS.txt -Encoding utf8
+          $innerLines = @()
+          foreach ($name in @("ggml-base.dll", "locano_probe.pdb")) {
+            if (Test-Path $name) {
+              $hash = (Get-FileHash $name -Algorithm SHA256).Hash.ToLower()
+              $innerLines += "$hash  $name"
+            }
+          }
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+          [System.IO.File]::WriteAllText(
+            (Join-Path (Get-Location) "SHA256SUMS.txt"),
+            (($innerLines -join "`n") + "`n"),
+            $utf8NoBom
+          )
           Pop-Location
 
           # User-facing ZIP archive.
@@ -438,10 +447,14 @@ jobs:
           Compress-Archive -Path "$pkgDir\*" -DestinationPath $zipPath
 
           # Top-level release checksums: ZIP and the correctly named DLL.
-          {
-            Get-FileHash $zipPath -Algorithm SHA256 | ForEach-Object { "$($_.Hash)  Locano-Probe-Windows-x64.zip" }
-            Get-FileHash "$pkgDir/ggml-base.dll" -Algorithm SHA256 | ForEach-Object { "$($_.Hash)  ggml-base.dll" }
-          } | Out-File -FilePath "$root/package/Locano-Probe-SHA256.txt" -Encoding utf8
+          $zipHash = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLower()
+          $dllHash = (Get-FileHash "$pkgDir/ggml-base.dll" -Algorithm SHA256).Hash.ToLower()
+          $probeChecksums = "$zipHash  Locano-Probe-Windows-x64.zip`n$dllHash  ggml-base.dll`n"
+          [System.IO.File]::WriteAllText(
+            (Join-Path (Get-Location) "$root/package/Locano-Probe-SHA256.txt"),
+            $probeChecksums,
+            $utf8NoBom
+          )
 
           Get-ChildItem $root/package | Select-Object Name, Length
 
