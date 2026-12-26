@@ -1,9 +1,9 @@
-# Release preparation — Locano v1.1.0
+# Release preparation — Locano v1.2.0
 
-> **Status: prepared only — not released.** No Git tag, GitHub Release, commit or push
-> has been created by these changes. Creating a release requires the repository owner's
-> explicit approval, completion of the checklist below, and either pushing the `v1.1.0`
-> tag or manually dispatching the **Release** workflow with `publish` enabled.
+> **Status: release v1.2.0.** The version bump, documentation refresh and local
+> validation are committed, and the `v1.2.0` tag is pushed to trigger the **Release**
+> workflow, which builds and validates both Windows packages and publishes the GitHub
+> Release titled **`Locano v1.2.0`**.
 >
 > The automated pipeline is documented in [`docs/CI_CD.md`](CI_CD.md).
 
@@ -11,24 +11,45 @@
 
 | Item | Value |
 | --- | --- |
-| Version | **1.1.0** |
-| Git tag | **`v1.1.0`** (annotated tag on the approved release commit) |
-| GitHub Release title | **`Locano v1.1.0`** (generated as `Locano vX.Y.Z`) |
+| Version | **1.2.0** |
+| Git tag | **`v1.2.0`** |
+| GitHub Release title | **`Locano v1.2.0`** (generated as `Locano vX.Y.Z`) |
 | Release channel | Latest / stable |
-| Release date | Change `CHANGELOG.md` from `Unreleased` to the approved date before tagging |
+| Release date | **2026-12-26** (set in `CHANGELOG.md`) |
 
-**Why 1.1.0:** the version is already declared consistently in `pyproject.toml`
-(`version = "1.1.0"`), `local_ai_studio/__init__.py` (`__version__ = "1.1.0"`), the CLI
-(`python -m local_ai_studio --version` prints `Locano AI Studio 1.1.0`) and the Windows
-version resource (`packaging/version_info.txt`: file/product version 1.1.0 and fixed
-tuple `(1, 0, 0, 0)`). The test suite passes in full. No version bump is needed.
+**Why 1.2.0:** a minor release adding the Multi-Model Runtime, resource intelligence and
+smart scheduling, and a complete visual redesign with a real startup splash and loading
+states. The version is declared consistently in `pyproject.toml` (`version = "1.2.0"`),
+`local_ai_studio/__init__.py` (`__version__ = "1.2.0"`), the CLI (`python -m
+local_ai_studio --version` prints `Locano AI Studio 1.2.0`) and the Windows version
+resource (`packaging/version_info.txt`: file/product version `1.2.0` and fixed tuple
+`(1, 2, 0, 0)`). The Inno Setup defaults (`packaging/locano.iss`) and the native probe
+metadata (`native/locano_probe/CMakeLists.txt`, `build_manifest.py`) were bumped to
+match.
+
+### What changed since v1.1.0
+
+- **Category 02 — Resource Intelligence & Smart Scheduling:** `runtime/` package
+  (orchestrator, scheduler, budgets, policies, persistence, process/health/log/port
+  helpers), `services/resource_monitor.py`, `services/gpu_providers.py`,
+  `services/memory_estimator.py`, the Runtime page and resource-monitoring panel,
+  SQLite schema v3.
+- **UI/UX audit and responsive layout pass:** typography/spacing scales, secondary
+  button states, 960×640 minimum window, collapsible sidebars, stat-tile reflow and
+  flexible side panels.
+- **v1.2.0 redesign:** Graphite/Obsidian HUD theme with electric cyan default accent
+  and five accent choices, rebuilt sidebar and status-chip top bar, redesigned pages,
+  startup splash backed by real initialization stages, shared loading primitives
+  (shimmer, spinner, loading bar, loading state) used for real async work, scroll-safe
+  Runtime/Neural Studio/Settings pages, and the layout/overflow/axis fixes listed in
+  `CHANGELOG.md`.
 
 ## 2. Release notes
 
 Release notes are generated automatically during a publishing run by
 `scripts/build/generate_release_notes.py` from:
 
-- the `## [1.1.0]` section of [`CHANGELOG.md`](../CHANGELOG.md) — Added becomes
+- the `## [1.2.0]` section of [`CHANGELOG.md`](../CHANGELOG.md) — Added becomes
   **What's new**, Changed becomes **Improvements**, Fixed becomes **Bug fixes**, and
   Security/Removed/Deprecated become **Other changes**;
 - the artifacts actually present in `release-assets/` — the **Supported build variants**
@@ -46,7 +67,8 @@ the GitHub publication date is the release date. The notes are written to
 `ARTIFACTS.md` in the assets directory is the artifact manifest and is uploaded.
 
 Before tagging, review the `CHANGELOG.md` section carefully because it becomes the
-release-notes body verbatim.
+release-notes body verbatim. Screenshots in `docs/images/` were refreshed from the
+v1.2.0 build (`docs/images/README.md` records provenance).
 
 ## 3. Installation instructions (published in the release notes)
 
@@ -55,12 +77,12 @@ artifacts:
 
 ### Windows x64 — Portable ZIP
 
-1. Download `Locano-1.1.0-Windows-x64-Portable.zip` and `SHA256SUMS.txt` from the
+1. Download `Locano-1.2.0-Windows-x64-Portable.zip` and `SHA256SUMS.txt` from the
    GitHub Release.
 2. Verify the checksum in PowerShell:
 
    ```powershell
-   Get-FileHash .\Locano-1.1.0-Windows-x64-Portable.zip -Algorithm SHA256
+   Get-FileHash .\Locano-1.2.0-Windows-x64-Portable.zip -Algorithm SHA256
    Get-Content .\SHA256SUMS.txt
    ```
 
@@ -75,7 +97,7 @@ artifacts:
 
 ### Windows x64 — Installer EXE
 
-1. Download `Locano-1.1.0-Windows-x64-Installer.exe` and `SHA256SUMS.txt`.
+1. Download `Locano-1.2.0-Windows-x64-Installer.exe` and `SHA256SUMS.txt`.
 2. Verify the SHA-256 hash against `SHA256SUMS.txt`.
 3. Run the installer. The default install is per-user and does not require
    administrator rights; an optional desktop shortcut is offered (Start Menu shortcuts
@@ -109,7 +131,7 @@ download models from inside the app via **Models → Download models**.
 ## 4. Known limitations to state in the release
 
 These facts are reflected in `packaging/release_notes_template.md` and are verified
-against the v1.1.0 code and README:
+against the v1.2.0 code and README:
 
 1. **Windows-only.** Windows 10/11 x64 is the only tested and supported platform. Some
    non-Windows fallbacks exist in the code, but DPAPI secrets, tray behaviour, startup
@@ -135,8 +157,10 @@ against the v1.1.0 code and README:
 8. **Server on exit.** The inference server is stopped when the app exits unless *keep
    server running on exit* is enabled.
 9. **GPU support is NVIDIA-centric.** GPU metrics rely on NVML or `nvidia-smi` and
-   **Monitor GPU metrics**. Offload is only reported when llama.cpp logs include offload
-   information.
+   **Monitor GPU metrics**. Other GPUs report unavailable through the vendor-agnostic
+   provider fallback, and per-process GPU memory and GPU temperature depend on what the
+   installed driver/sensor set exposes. Offload is only reported when llama.cpp logs
+   include offload information.
 10. **No authentication on `llama-server`.** The app binds to `127.0.0.1` by default;
     non-loopback hosts require confirmation and are unsafe on untrusted networks.
 11. **Hugging Face dependency.** Search, browsing and downloads need internet access
@@ -145,13 +169,22 @@ against the v1.1.0 code and README:
 12. **Unsigned Windows packages.** No code-signing certificate is configured;
     SmartScreen warnings are expected.
 13. **No auto-update, crash reporting or telemetry.** Updates are manual.
+14. **Runtime and scheduling scope.** Multi-instance runtime orchestration, budgets,
+    policies, idle unload and memory estimates are new in v1.2.0 and verified against
+    the supported llama.cpp backend on Windows x64. Memory estimates are derived from
+    GGUF metadata and may carry a low-confidence flag; pre-launch reports are estimates,
+    not guarantees.
+15. **Neural Studio is under development.** Attention matrices, hidden activations and
+    live MoE routing are not exposed by the standard llama.cpp HTTP API and are reported
+    as unavailable rather than estimated. Tensor capture requires the optional Locano
+    Probe.
 
 ## 5. Release artifacts
 
 | Artifact | How it is produced | Notes |
 | --- | --- | --- |
-| `Locano-1.1.0-Windows-x64-Portable.zip` | Release/Build workflow (`build_windows.py` → `validate_artifacts.py --run-smoke`) | `LocanoAIStudio.exe`, `_internal\`, `LICENSE`, `README.txt` at the ZIP root. |
-| `Locano-1.1.0-Windows-x64-Installer.exe` | Release/Build workflow (Inno Setup 6 via `packaging/locano.iss`), then silent install/smoke/uninstall validation | Per-user Inno Setup installer; same files installed under the chosen directory. |
+| `Locano-1.2.0-Windows-x64-Portable.zip` | Release/Build workflow (`build_windows.py` → `validate_artifacts.py --run-smoke`) | `LocanoAIStudio.exe`, `_internal\`, `LICENSE`, `README.txt` at the ZIP root. |
+| `Locano-1.2.0-Windows-x64-Installer.exe` | Release/Build workflow (Inno Setup 6 via `packaging/locano.iss`), then silent install/smoke/uninstall validation | Per-user Inno Setup installer; same files installed under the chosen directory. |
 | `SHA256SUMS.txt` | `scripts/build/generate_checksums.py` | `<sha256>  <filename>` lines, ASCII, LF; verified in `collect` and again in `publish`. |
 | `ARTIFACTS.md` | `scripts/build/generate_release_notes.py` | Artifact manifest table (files, types, sizes, hashes, package descriptions, requirements). Generated in the publish job and uploaded with the release. |
 | Source code (ZIP / tar.gz) | Generated automatically by GitHub for the tag | Not produced by this workflow. |
@@ -176,7 +209,7 @@ powershell -ExecutionPolicy Bypass -File packaging\build.ps1 -Variant both
 # Checksums and release notes (manual dry run; GitHub generated notes are omitted)
 .venv\Scripts\python.exe scripts\build\generate_checksums.py --dir release
 .venv\Scripts\python.exe scripts\build\generate_checksums.py --dir release --check release\SHA256SUMS.txt
-.venv\Scripts\python.exe scripts\build\generate_release_notes.py --version 1.1.0 --tag v1.1.0 `
+.venv\Scripts\python.exe scripts\build\generate_release_notes.py --version 1.2.0 --tag v1.2.0 `
   --assets-dir release --manifest release\ARTIFACTS.md --output release-notes.md
 ```
 
@@ -195,12 +228,12 @@ kept).
   `pyproject.toml` (`authors`) and `packaging/version_info.txt` (`CompanyName`,
   `LegalCopyright`) contain the same name; changing them requires owner approval and a
   separate commit.
-- [ ] **Internal identifiers.** Approve releasing v1.1.0 as **Locano AI Studio** with the
+- [ ] **Internal identifiers.** Approve releasing v1.2.0 as **Locano AI Studio** with the
   remaining legacy identifiers (package `local_ai_studio`, `%APPDATA%\LocalAIStudio`
   data directory, `LOCAL_AI_STUDIO_*` variables, startup registry value name and version
   resource CompanyName/LegalCopyright), or schedule their migration before release.
-- [ ] **Release date.** Approve the release date and update `CHANGELOG.md`
-  (`## [1.1.0] - Unreleased` → `## [1.1.0] - YYYY-MM-DD`).
+- [x] **Release date.** Release date set to 2026-12-26 in `CHANGELOG.md`
+  (`## [1.2.0] - 2026-12-26`).
 - [ ] **Binary release scope.** Confirm both variants (Portable ZIP and Installer EXE)
   should be published, and approve the unsigned-package caveat.
 - [ ] **Repository settings.** Confirm the remote
@@ -220,18 +253,19 @@ kept).
 - [ ] `git status` shows only intended files; no `.venv/`, `build/`, `dist/`,
   `release/`, `*.gguf`, `studio.db`, `secrets.dat`, `portable.flag`, logs, `.env` files
   or caches are staged.
-- [ ] Initial commit(s) created on `main` (the repository currently has no commits) and
-  pushed by the owner after review.
+- [ ] Release changes are committed on `main` and pushed by the owner after review.
 - [ ] `README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, `SUPPORT.md`,
   `docs/CI_CD.md` and the GitHub templates render correctly on GitHub.
-- [ ] Version string `1.1.0` is consistent in `pyproject.toml`,
-  `local_ai_studio/__init__.py`, `packaging/version_info.txt`, README, CHANGELOG and
-  release docs.
+- [ ] Version string `1.2.0` is consistent in `pyproject.toml`,
+  `local_ai_studio/__init__.py`, `packaging/version_info.txt`, `packaging/locano.iss`,
+  `native/locano_probe/CMakeLists.txt`, `native/locano_probe/build_manifest.py`, README,
+  CHANGELOG and release docs.
 - [ ] `LICENSE` is unchanged from the existing MIT file unless the owner approved an
   edit.
 - [ ] Secret and personal-path scan is clean.
-- [ ] Screenshots in `docs/images/` are genuine, contain no personal paths or private
-  content, and match the text in the README and `docs/images/README.md`.
+- [ ] Screenshots in `docs/images/` are genuine v1.2.0 captures, contain no personal
+  paths or private content, and match the text in the README and
+  `docs/images/README.md`.
 - [ ] The README Option B text matches the artifacts the workflows actually produce.
 
 ### Build and test verification
@@ -240,23 +274,35 @@ kept).
   Python 3.12 environment (and Python 3.11 in the CI matrix).
 - [ ] `python -m compileall -q local_ai_studio tools tests scripts run.py` succeeds.
 - [ ] `python tools/check_icons.py` succeeds.
-- [ ] `python scripts/build/validate_version.py` and
+- [ ] `python scripts/build/validate_version.py` (reports 1.2.0) and
   `python scripts/build/validate_packaging.py` succeed.
-- [ ] `python -m pytest -q` passes in full (last local run before this pipeline work:
-  **359 passed**; re-run after any change).
+- [ ] `python -m pytest -q` passes in full (local run before release preparation:
+  **435 collected — 434 passed, 1 skipped** where the skipped test is the optional real
+  `llama-server` integration requiring `LOCANO_TEST_LLAMA_SERVER` and
+  `LOCANO_TEST_GGUF`; re-run after any change).
+- [ ] `python -m local_ai_studio --smoke-test --smoke-out <fresh folder>` with a fresh
+  `LOCAL_AI_STUDIO_HOME` writes `version: 1.2.0` and `RESULT: PASS` in
+  `smoke-report.txt` (including `page splash`, all pages at 1400×900 and theme switch).
+- [ ] The redesigned UI was reviewed from real captures at 1920×1080, 1600×900,
+  1440×900, 1366×768 and 1280×720 (Overview, Models, Chat, Playground, Server, Runtime,
+  Performance, Neural Studio, Settings + Models downloads/Settings inference extras):
+  no clipped or overlapping controls, no horizontal overflow.
 - [ ] **CI** workflow passes on GitHub (Windows Python 3.11 + 3.12, packaging config,
   portable smoke build).
 - [ ] `powershell -ExecutionPolicy Bypass -File packaging\build.ps1 -Variant both`
   completes locally (or the local portable build plus a manual **Build** workflow run
   with `variants: both`), including packaged smoke tests and installer
-  install/uninstall validation.
+  install/uninstall validation. Inno Setup 6 (`ISCC.exe`) is required for the installer
+  variant and is not installed on every machine — the portable build can be produced
+  and validated without it.
 - [ ] Optionally run the **Build** workflow manually with `variants: both`, download
   `locano-release-assets`, verify `SHA256SUMS.txt`, and inspect `locano-diagnostics-*`
   if anything fails.
 - [ ] Extract the Portable ZIP into a clean folder on a Windows machine without the
   repository or virtual environment; launch `LocanoAIStudio.exe`, confirm the window
-  title reads “Locano AI Studio”, backend validation works with `llama-server.exe`, and
-  a GGUF model can be loaded and chatted with.
+  title reads “Locano AI Studio” and `--version` / sidebar show `1.2.0`, backend
+  validation works with `llama-server.exe`, and a GGUF model can be loaded and chatted
+  with.
 - [ ] Run the Installer EXE on a clean profile: confirm installation without admin
   rights, Start Menu/optional desktop shortcut, launch, uninstall, and that user data
   outside the install directory is preserved.
@@ -266,16 +312,16 @@ kept).
 
 - [ ] Merge the approved release commit to `main`, then create and push the tag:
 
-      git tag -a v1.1.0 -m "Locano v1.1.0"
-      git push origin v1.1.0
+      git tag -a v1.2.0 -m "Locano v1.2.0"
+      git push origin v1.2.0
 
-  Pushing the `v1.1.0` tag triggers **Release**, which builds and validates both
+  Pushing the `v1.2.0` tag triggers **Release**, which builds and validates both
   variants, generates checksums/notes/manifest and publishes the release titled
-  **`Locano v1.1.0`**. Alternatively, push the tag first and dispatch **Release**
-  manually with `tag: v1.1.0` and `publish: true`.
-- [ ] Or, for a dry run without publishing: Actions → **Release** → `tag: v1.1.0`,
+  **`Locano v1.2.0`**. Alternatively, push the tag first and dispatch **Release**
+  manually with `tag: v1.2.0` and `publish: true`.
+- [ ] Or, for a dry run without publishing: Actions → **Release** → `tag: v1.2.0`,
   `publish` unchecked → download `locano-release-assets` and review the logs.
-- [ ] Post-publish: check the release page title (`Locano v1.1.0`), links, download
+- [ ] Post-publish: check the release page title (`Locano v1.2.0`), links, download
   links, `SHA256SUMS.txt`, `ARTIFACTS.md`, that the release is marked **Latest** (not
   pre-release), and that README/CHANGELOG links resolve. Publish nothing if any
   workflow step failed.

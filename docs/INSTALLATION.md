@@ -1,4 +1,4 @@
-# Installing Locano AI Studio
+﻿# Installing Locano AI Studio
 
 Locano AI Studio is a local-first Windows desktop application for discovering,
 downloading, running and chatting with GGUF language models through
@@ -27,8 +27,8 @@ Download the application package from the [GitHub Releases](https://github.com/T
 
 | File | Description |
 | --- | --- |
-| `Locano-1.1.0-Windows-x64-Portable.zip` | Standalone portable package — extract and run. No installer or admin rights needed. |
-| `Locano-1.1.0-Windows-x64-Installer.exe` | Per-user Inno Setup installer with Start Menu shortcuts. |
+| `Locano-1.2.0-Windows-x64-Portable.zip` | Standalone portable package — extract and run. No installer or admin rights needed. |
+| `Locano-1.2.0-Windows-x64-Installer.exe` | Per-user Inno Setup installer with Start Menu shortcuts. |
 | `SHA256SUMS.txt` | SHA-256 checksums for the packages above. |
 
 ### Verify the download (recommended)
@@ -36,7 +36,7 @@ Download the application package from the [GitHub Releases](https://github.com/T
 Open PowerShell in the folder where you downloaded the files and run:
 
 ```powershell
-Get-FileHash .\Locano-1.1.0-Windows-x64-Portable.zip -Algorithm SHA256
+Get-FileHash .\Locano-1.2.0-Windows-x64-Portable.zip -Algorithm SHA256
 Get-Content .\SHA256SUMS.txt
 ```
 
@@ -62,7 +62,7 @@ Optional portable data: create an empty file named `portable.flag` next to
 
 ### Option B — Installer EXE
 
-1. Run `Locano-1.1.0-Windows-x64-Installer.exe`.
+1. Run `Locano-1.2.0-Windows-x64-Installer.exe`.
 2. The default install is per-user and does not require administrator rights.
 3. Launch **Locano AI Studio** from the Start Menu (or the optional desktop shortcut).
 4. Uninstall later from **Settings → Apps → Installed apps** or the Start Menu
@@ -111,12 +111,19 @@ installed build actually supports.
 
 ## 6. Run local inference
 
+On launch a short HUD splash screen lists the real initialization stages (settings,
+database, credential store, theme, hardware monitor, backend probe and workspace pages)
+and closes as soon as the main window is ready.
+
 1. Select a model in the library and choose **Load model**.
 2. Locano starts `llama-server.exe` on `http://127.0.0.1:8080` (configurable), waits
    for the health endpoint and shows the live state on the **Server** page.
 3. Open **Chat** or **Playground** to send prompts. Chat keeps conversations (when
    "save conversations" is enabled); Playground is for ad-hoc runs with request and
    response inspection.
+4. To run several models side by side, open **Runtime**. Each instance gets its own
+   process, port, health checks and log buffer; the same page shows resource
+   telemetry, budgets, policies and queue state.
 
 Keyboard shortcuts: `Ctrl+1`…`Ctrl+6` switch pages, `Ctrl+N` starts a new chat,
 `Ctrl+,` opens Settings.
@@ -185,8 +192,8 @@ For more help, see [`SUPPORT.md`](../SUPPORT.md). For security issues, follow
 
 | Asset | Description |
 | --- | --- |
-| `Locano-1.1.0-Windows-x64-Portable.zip` | Portable app package |
-| `Locano-1.1.0-Windows-x64-Installer.exe` | Installer EXE |
+| `Locano-1.2.0-Windows-x64-Portable.zip` | Portable app package |
+| `Locano-1.2.0-Windows-x64-Installer.exe` | Installer EXE |
 | `Locano-Probe-Windows-x64.zip` | Optional Probe DLL package |
 | `Locano-Probe-SHA256.txt` | Probe package checksums |
 | `SHA256SUMS.txt` | App package checksums |

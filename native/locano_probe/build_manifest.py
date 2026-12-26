@@ -113,7 +113,7 @@ def main() -> int:
         "schema": 1,
         "generated_utc": _dt.datetime.now(_dt.timezone.utc).isoformat(),
         "product": "locano_probe",
-        "build_version": "1.1.0",
+        "build_version": "1.2.0",
         "protocol_version": 1,
         "configuration": args.configuration,
         "architecture": "x64",

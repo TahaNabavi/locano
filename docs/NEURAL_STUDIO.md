@@ -139,7 +139,9 @@ Tabs:
    exposes it).
 
 A capability banner at the top reports which data sources are available, so the
-user is never misled about what is real vs unavailable.
+user is never misled about what is real vs unavailable. While the real backend
+probe is in flight, the banner shows skeleton capability tiles and a probing bar;
+when it settles, the status pill reads `Detected`, `Limited` or `Unavailable`.
 
 ## Registration
 
@@ -171,7 +173,7 @@ The page is registered in:
 - Existing `tests/test_gguf.py` and `tests/test_inference.py` extended to cover
   tensor layout, `expert_used_count`, `feed_forward_lengths`, logprobs and
   token_ids events.
-- Full suite: `python -m pytest -q` (359 tests). UI smoke:
+- Full suite: `python -m pytest -q` (435 tests, 434 passed and 1 optional real-backend test skipped by default). UI smoke:
   `python -m local_ai_studio --smoke-test --smoke-out <dir>`.
 
 ## Remaining work / limitations

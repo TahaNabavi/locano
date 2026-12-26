@@ -38,7 +38,7 @@ Before submitting:
 ## Environment
 
 - **Locano AI Studio version** (output of `python -m local_ai_studio --version` or
-  `LocanoAIStudio.exe --version`; v1.1.0 prints `Locano AI Studio 1.1.0`):
+  `LocanoAIStudio.exe --version`; v1.2.0 prints `Locano AI Studio 1.2.0`):
 - **Installation:** <!-- source checkout / packaged Windows bundle / other -->
 - **Operating system:** <!-- e.g. Windows 11 x64 (build ...) -->
 - **Python version** (source installs only; output of `python --version`):

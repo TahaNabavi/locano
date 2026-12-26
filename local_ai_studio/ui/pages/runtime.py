@@ -33,7 +33,7 @@ from ...runtime.state import (
 from ..dialogs import confirm
 from ..theme import active_palette
 from ..widgets import (
-    Banner, Card, EmptyState, PageHeader, Pill, SearchField, StatTile, ToggleSwitch,
+    Banner, Card, EmptyState, LoadingBar, PageHeader, Pill, SearchField, StatTile, ToggleSwitch,
     elide, fmt_ago, fmt_clock, fmt_datetime, fmt_uptime, make_button, muted,
     refresh_icons,
 )
@@ -640,9 +640,20 @@ class RuntimePage(QWidget):
         self._known_log_key: tuple[str, int] | None = None
         self._refresh_backend_names()
 
-        root = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        page_scroll = QScrollArea()
+        page_scroll.setObjectName("PlainScroll")
+        page_scroll.setWidgetResizable(True)
+        page_scroll.setFrameShape(QFrame.NoFrame)
+        page_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        page_content = QWidget()
+        root = QVBoxLayout(page_content)
         root.setContentsMargins(20, 16, 20, 16)
         root.setSpacing(10)
+        page_scroll.setWidget(page_content)
+        outer.addWidget(page_scroll)
 
         self.header = PageHeader(
             "Multi-Model Runtime",
@@ -662,6 +673,8 @@ class RuntimePage(QWidget):
         self.header.add_action(self.refresh_btn)
         self.header.add_action(self.new_btn)
         root.addWidget(self.header)
+        self.action_bar = LoadingBar()
+        root.addWidget(self.action_bar)
 
         self.error_banner = Banner("", "error")
         self.error_banner.set_action("Clear error", self._dismiss_error)
@@ -709,7 +722,7 @@ class RuntimePage(QWidget):
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        scroll.setMinimumHeight(190)
+        scroll.setMinimumHeight(160)
         host = QWidget()
         self.rows_layout = QVBoxLayout(host)
         self.rows_layout.setContentsMargins(0, 0, 6, 0)
@@ -720,6 +733,7 @@ class RuntimePage(QWidget):
             "Add an instance to run another local model alongside the primary server. "
             "Each instance uses its own port and process.",
             "New instance",
+            compact=True,
         )
         self.empty_state.set_action("New instance", self._new_instance)
         self.rows_layout.addWidget(self.empty_state)
@@ -750,6 +764,7 @@ class RuntimePage(QWidget):
         details_scroll.setWidgetResizable(True)
         details_scroll.setFrameShape(QFrame.NoFrame)
         details_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        details_scroll.setMinimumHeight(130)
         details_host = QWidget()
         details_layout = QVBoxLayout(details_host)
         details_layout.setContentsMargins(0, 0, 6, 0)
@@ -850,7 +865,7 @@ class RuntimePage(QWidget):
         self.log_view.setReadOnly(True)
         self.log_view.setLineWrapMode(QPlainTextEdit.NoWrap)
         self.log_view.setMaximumBlockCount(_LOG_LIMIT)
-        self.log_view.setMinimumHeight(220)
+        self.log_view.setMinimumHeight(150)
         self.log_view.setFocusPolicy(Qt.ClickFocus)
         self.logs_card.body.addWidget(self.log_view, 1)
         self.log_empty = muted(
@@ -993,6 +1008,11 @@ class RuntimePage(QWidget):
                 backend_ready=backend_ready,
             )
         self.empty_state.setVisible(not records)
+        transitioning = any(
+            record.status_enum in (InstanceStatus.STARTING, InstanceStatus.LOADING, InstanceStatus.STOPPING)
+            for record in records
+        )
+        self.action_bar.setVisible(bool(self._busy) or transitioning)
         count = len(records)
         active = sum(1 for record in records if is_active(record.status))
         self.instance_count_pill.set(

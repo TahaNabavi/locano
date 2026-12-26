@@ -18,7 +18,7 @@ from typing import Any
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QComboBox, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-    QSizePolicy, QSplitter, QStackedWidget, QTabWidget, QTableWidget,
+    QScrollArea, QSizePolicy, QSplitter, QStackedWidget, QTabWidget, QTableWidget,
     QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -38,7 +38,7 @@ from ..charts import ChartSeries, LineChart
 from ..icons import icon
 from ..theme import active_palette
 from ..widgets import (
-    Banner, Card, EmptyState, PageHeader, Pill, StatTile, ToggleSwitch, caption,
+    Banner, Card, EmptyState, LoadingBar, PageHeader, Pill, StatTile, ToggleSwitch, caption,
     clear_layout, human_bytes, make_button, muted, refresh_icons, repolish,
 )
 from .common import apply_state_pill, fmt_tps
@@ -75,6 +75,7 @@ class NeuralStudioPage(QWidget):
 
         self._architecture: ArchitectureMetadata | None = None
         self._capabilities: Any = None
+        self._cap_probing: bool = False
         self._selected_entry: Any | None = None
         self._arch_state: str = "no_model"  # no_model | loading | ready | error
         self._arch_error: str = ""
@@ -97,9 +98,20 @@ class NeuralStudioPage(QWidget):
         self._ttft_s: float | None = None
         self._start_wall: float | None = None
 
-        root = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        page_scroll = QScrollArea()
+        page_scroll.setObjectName("PlainScroll")
+        page_scroll.setWidgetResizable(True)
+        page_scroll.setFrameShape(QFrame.NoFrame)
+        page_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        page_content = QWidget()
+        root = QVBoxLayout(page_content)
         root.setContentsMargins(20, 16, 20, 16)
         root.setSpacing(10)
+        page_scroll.setWidget(page_content)
+        outer.addWidget(page_scroll)
 
         self.header = PageHeader(
             "Neural Studio",
@@ -154,23 +166,41 @@ class NeuralStudioPage(QWidget):
         # ---- capability banner -------------------------------------------
         self.cap_banner = Card("Backend capabilities", "What this model/backend can actually expose.",
                                "activity", margins=(16, 12, 16, 12), spacing=6)
-        self.cap_grid = QHBoxLayout()
-        self.cap_grid.setSpacing(10)
+        self.cap_pill = Pill("Probing…", "warning")
+        self.cap_banner.add_action(self.cap_pill)
+        self.cap_bar = LoadingBar()
+        self.cap_banner.body.addWidget(self.cap_bar)
+        self.cap_grid = QGridLayout()
+        self.cap_grid.setSpacing(8)
+        for _col in range(4):
+            self.cap_grid.setColumnStretch(_col, 1)
         self.cap_banner.body.addLayout(self.cap_grid)
         root.addWidget(self.cap_banner)
 
         # ---- splitter: left controls + right content ---------------------
         splitter = QSplitter(Qt.Horizontal)
+        splitter.setMinimumHeight(420)
         root.addWidget(splitter, 1)
 
-        # left: model + layer filter + live counters
+        # left: model + layer filter + live counters (scrolls on short windows)
         left = QFrame()
         left.setObjectName("Card")
-        left.setMinimumWidth(240)
-        left.setMaximumWidth(340)
-        left_l = QVBoxLayout(left)
-        left_l.setContentsMargins(12, 10, 10, 10)
+        left.setMinimumWidth(200)
+        left.setMaximumWidth(300)
+        left_outer = QVBoxLayout(left)
+        left_outer.setContentsMargins(0, 0, 0, 0)
+        left_outer.setSpacing(0)
+        left_scroll = QScrollArea()
+        left_scroll.setObjectName("PlainScroll")
+        left_scroll.setWidgetResizable(True)
+        left_scroll.setFrameShape(QFrame.NoFrame)
+        left_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        left_host = QWidget()
+        left_l = QVBoxLayout(left_host)
+        left_l.setContentsMargins(12, 10, 8, 10)
         left_l.setSpacing(6)
+        left_scroll.setWidget(left_host)
+        left_outer.addWidget(left_scroll)
 
         left_l.addWidget(caption("MODEL (GGUF IN LIBRARY)"))
         combo_row = QHBoxLayout()
@@ -284,6 +314,7 @@ class NeuralStudioPage(QWidget):
         splitter.addWidget(right)
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
+        splitter.setSizes([270, 1100])
 
         # ---- wiring ------------------------------------------------------
         ctx.model_loaded.connect(self._on_model_loaded)
@@ -505,16 +536,16 @@ class NeuralStudioPage(QWidget):
 
         toolbar = QHBoxLayout()
         toolbar.setSpacing(6)
-        self.graph_reset_btn = make_button("Reset camera", variant="ghost", icon_name="refresh",
+        self.graph_reset_btn = make_button("Reset", variant="ghost", icon_name="refresh",
                                            tooltip="Restore the default fitted camera")
         self.graph_reset_btn.clicked.connect(lambda _c=False: self.graph.reset_camera())
         self.graph_fit_btn = make_button("Fit", variant="ghost", icon_name="maximize",
                                          tooltip="Fit all visible nodes into view")
         self.graph_fit_btn.clicked.connect(lambda _c=False: self.graph.fit_to_view())
-        self.graph_center_btn = make_button("Center selected layer", variant="ghost", icon_name="activity",
+        self.graph_center_btn = make_button("Center layer", variant="ghost", icon_name="activity",
                                             tooltip="Center the camera on the selected component's layer")
         self.graph_center_btn.clicked.connect(lambda _c=False: self._center_selected_layer())
-        self.graph_expand_btn = make_button("Expand layer", variant="ghost", icon_name="layers",
+        self.graph_expand_btn = make_button("Expand", variant="ghost", icon_name="layers",
                                             tooltip="Expand or collapse the selected component's layer")
         self.graph_expand_btn.clicked.connect(lambda _c=False: self._toggle_selected_layer())
         toolbar.addWidget(self.graph_reset_btn)
@@ -535,7 +566,7 @@ class NeuralStudioPage(QWidget):
         self.graph_edges_toggle.toggled.connect(self._on_graph_edges_toggled)
         toolbar.addWidget(self.graph_edges_toggle)
         toolbar.addSpacing(6)
-        toolbar.addWidget(caption("UP/DOWNSTREAM"))
+        toolbar.addWidget(caption("LINKS"))
         self.graph_highlight_toggle = ToggleSwitch(False)
         self.graph_highlight_toggle.setToolTip(
             "Highlight structural upstream/downstream nodes for the selected component "
@@ -571,10 +602,10 @@ class NeuralStudioPage(QWidget):
         l.addLayout(info_row)
 
         tiles = QHBoxLayout()
-        self.live_ttft = StatTile("clock", "Time to first token", "accent")
-        self.live_tps = StatTile("bolt", "Generation speed", "success")
-        self.live_prompt = StatTile("list", "Prompt tokens", "info")
-        self.live_gen = StatTile("list", "Generated tokens", "info")
+        self.live_ttft = StatTile("clock", "First token", "accent")
+        self.live_tps = StatTile("bolt", "Speed", "success")
+        self.live_prompt = StatTile("list", "Prompt", "info")
+        self.live_gen = StatTile("list", "Output", "info")
         for t in (self.live_ttft, self.live_tps, self.live_prompt, self.live_gen):
             tiles.addWidget(t)
         l.addLayout(tiles)
@@ -783,9 +814,12 @@ class NeuralStudioPage(QWidget):
 
     def _on_scan_started(self) -> None:
         self._scan_inflight = True
+        if not self._library_entries():
+            self._populate_model_combo()
 
     def _on_scan_finished(self) -> None:
         self._scan_inflight = False
+        self._populate_model_combo()
 
     def _on_library_changed(self, _snapshot: Any = None) -> None:
         self._populate_model_combo()
@@ -815,7 +849,10 @@ class NeuralStudioPage(QWidget):
         self.model_combo.blockSignals(True)
         self.model_combo.clear()
         if not entries:
-            self.model_combo.addItem("No GGUF models in library", None)
+            scanning = self._scan_inflight and not getattr(self.ctx.snapshot, "scanned_at", None)
+            self.model_combo.addItem(
+                "Scanning model library…" if scanning else "No GGUF models in library", None
+            )
             self.model_combo.setEnabled(False)
         else:
             self.model_combo.setEnabled(True)
@@ -1004,7 +1041,11 @@ class NeuralStudioPage(QWidget):
         def on_success(caps: Any) -> None:
             if gen != self._cap_generation:
                 return
+            self._cap_probing = False
             self._capabilities = caps
+            self.cap_bar.hide()
+            ok = bool(getattr(getattr(caps, "flags", None), "architecture_metadata", False))
+            self.cap_pill.set("Detected" if ok else "Limited", "success" if ok else "warning")
             self._render_capabilities()
             self._update_capability_dependent_tabs()
 
@@ -1012,11 +1053,20 @@ class NeuralStudioPage(QWidget):
             if gen != self._cap_generation:
                 return
             log.debug("Capability detection failed: %s", message)
+            self._cap_probing = False
             self._capabilities = None
+            self.cap_bar.hide()
+            self.cap_pill.set("Unavailable", "neutral")
             self._render_capabilities()
             self._update_capability_dependent_tabs()
 
         if runner is not None:
+            # Skeleton tiles keep the panel height stable while the real probe runs.
+            self._cap_probing = True
+            self._capabilities = None
+            self.cap_bar.show()
+            self.cap_pill.set("Probing…", "warning")
+            self._render_capabilities()
             runner.run(work, on_success=on_success, on_error=on_error)
         else:  # pragma: no cover
             try:
@@ -1033,20 +1083,33 @@ class NeuralStudioPage(QWidget):
 
         name = getattr(self._selected_entry, "display_name", "") or "selected model"
         if state == "no_model":
-            ov_title = "No model selected"
-            ov_text = (
-                "No GGUF models are selected. Add a model folder in Models, then pick "
-                "a model here. Architecture is read directly from the GGUF file and "
-                "works even when llama-server is stopped."
-            )
-            ex_title = "No architecture loaded"
-            ex_text = (
-                "Select a GGUF model in the library to build the component hierarchy "
-                "from its real tensor descriptors (names, shapes, dtypes, quantization)."
-            )
-            graph_title = "No 3D scene available"
-            graph_text = "Select a model in Neural Studio to build the 3D architecture graph from its GGUF tensors."
-            action = ("Rescan library", self._rescan_library)
+            scanning = self._scan_inflight and not self._library_entries()
+            if scanning:
+                ov_title = "Scanning model library…"
+                ov_text = (
+                    "Looking for GGUF models in your configured folders. Architecture "
+                    "details load automatically as soon as the library scan finishes."
+                )
+                ex_title = "Scanning model library…"
+                ex_text = "Tensor descriptors will be read from the first model found."
+                graph_title = "Waiting for a model"
+                graph_text = "The 3D architecture graph is built from real GGUF tensors once the scan finds a model."
+                action = ("", None)
+            else:
+                ov_title = "No model selected"
+                ov_text = (
+                    "No GGUF models are selected. Add a model folder in Models, then pick "
+                    "a model here. Architecture is read directly from the GGUF file and "
+                    "works even when llama-server is stopped."
+                )
+                ex_title = "No architecture loaded"
+                ex_text = (
+                    "Select a GGUF model in the library to build the component hierarchy "
+                    "from its real tensor descriptors (names, shapes, dtypes, quantization)."
+                )
+                graph_title = "No 3D scene available"
+                graph_text = "Select a model in Neural Studio to build the 3D architecture graph from its GGUF tensors."
+                action = ("Rescan library", self._rescan_library)
         elif state == "loading":
             ov_title = "Loading architecture…"
             ov_text = f"Parsing GGUF metadata and tensor descriptors for {name}."
@@ -1556,21 +1619,30 @@ class NeuralStudioPage(QWidget):
         caps = self._capabilities
         flags = caps.flags if caps else None
         tiles = [
-            ("Architecture metadata", bool(flags and flags.architecture_metadata)),
-            ("Tensor layout", bool(flags and flags.tensor_layout)),
-            ("Token IDs", bool(flags and flags.token_ids)),
-            ("Logprobs", bool(flags and flags.logprobs)),
-            ("Attention matrices", bool(flags and flags.attention_matrices)),
-            ("Hidden states", bool(flags and flags.hidden_states)),
-            ("MoE routing", bool(flags and flags.moe_routing)),
+            ("Architecture", bool(flags and flags.architecture_metadata), "GGUF metadata"),
+            ("Tensors", bool(flags and flags.tensor_layout), "Tensor layout"),
+            ("Token IDs", bool(flags and flags.token_ids), "Token mapping"),
+            ("Logprobs", bool(flags and flags.logprobs), "Token logprobs"),
+            ("Attention", bool(flags and flags.attention_matrices), "Attention matrices"),
+            ("Hidden states", bool(flags and flags.hidden_states), "Activations"),
+            ("MoE routing", bool(flags and flags.moe_routing), "Expert routing"),
         ]
-        for label, ok in tiles:
-            tile = StatTile(_bool_icon(ok), label, "success" if ok else "neutral")
-            tile.set_value("Available" if ok else "Unavailable",
-                           "" if ok else "backend does not expose")
-            tile.setMinimumHeight(84)
-            self.cap_grid.addWidget(tile)
-        self.cap_grid.addStretch(1)
+        probing = caps is None and self._cap_probing
+        for index, (label, ok, tooltip) in enumerate(tiles):
+            if probing:
+                tile = StatTile(_bool_icon(False), label, "neutral")
+                tile.set_loading(True, "Probing backend…")
+            else:
+                tile = StatTile(_bool_icon(ok), label, "success" if ok else "neutral")
+                tile.set_value(
+                    "Available" if ok else "Unavailable",
+                    tooltip if ok else "Backend does not expose this",
+                    tone="success" if ok else "neutral",
+                )
+                tile.setToolTip(tooltip)
+            tile.setMinimumHeight(76)
+            tile.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+            self.cap_grid.addWidget(tile, index // 4, index % 4)
         self._refresh_tokens_table()
 
     def _update_capability_dependent_tabs(self) -> None:

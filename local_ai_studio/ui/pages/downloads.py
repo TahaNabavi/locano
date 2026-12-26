@@ -30,9 +30,9 @@ from ...services.huggingface import (
 from ..icons import icon
 from ..theme import active_palette
 from ..widgets import (
-    Banner, Card, IconBadge, LoadingBar, Pill, SearchField, ToggleSwitch, caption, clear_layout,
-    elide, fmt_eta, fmt_speed, human_bytes, icon_button, make_button, muted, refresh_icons,
-    repolish, set_prop,
+    Banner, Card, IconBadge, LoadingBar, LoadingState, Pill, SearchField, ToggleSwitch, caption,
+    clear_layout, elide, fmt_eta, fmt_speed, human_bytes, icon_button, make_button, muted,
+    refresh_icons, repolish, set_prop,
 )
 from .common import open_path
 
@@ -305,20 +305,19 @@ class DownloadsView(QWidget):
         sp.addWidget(self.results_table, 1)
         self.stack.addWidget(self.search_page)
 
-        # page 1: loading
+        # page 1: loading (real network request in flight, duration unknown)
         self.loading_page = QWidget()
         lp = QVBoxLayout(self.loading_page)
         lp.setAlignment(Qt.AlignCenter)
         lp.setSpacing(10)
-        self.loading_label = QLabel("Contacting huggingface.co…")
-        self.loading_label.setObjectName("Muted")
-        self.loading_label.setAlignment(Qt.AlignCenter)
-        lp.addWidget(self.loading_label)
-        bar = LoadingBar()
-        bar.setRange(0, 0)
-        bar.setFixedWidth(220)
-        bar.show()
-        lp.addWidget(bar, 0, Qt.AlignHCenter)
+        self.loading_state = LoadingState(
+            "Hugging Face request in progress",
+            "Contacting huggingface.co…",
+            mode="bar",
+        )
+        self.loading_state.setFixedWidth(440)
+        lp.addWidget(self.loading_state, 0, Qt.AlignHCenter)
+        self.loading_label = self.loading_state.detail_label
         self.stack.addWidget(self.loading_page)
 
         # page 2: repo detail

@@ -19,8 +19,8 @@ from ...services.system import CSV_HEADER, GpuInfo, SystemSample
 from ..charts import ChartSeries, LineChart
 from ..theme import active_palette
 from ..widgets import (
-    Card, PageHeader, Pill, StatTile, caption, clear_layout, fmt_clock, fmt_uptime, human_bytes,
-    make_button, muted, refresh_icons,
+    Card, PageHeader, Pill, StatTile, caption, clear_layout, elide, fmt_clock, fmt_uptime,
+    human_bytes, make_button, muted, refresh_icons,
 )
 from .common import fmt_tps
 
@@ -94,7 +94,7 @@ class PerformancePage(QWidget):
         sel.setSpacing(10)
         sel.addWidget(caption("DATA SOURCE"))
         self.source_combo = QComboBox()
-        self.source_combo.setMinimumWidth(300)
+        self.source_combo.setMinimumWidth(240)
         self.source_combo.setToolTip("View live samples from this session or a saved historical session")
         self.source_combo.currentIndexChanged.connect(self._source_changed)
         sel.addWidget(self.source_combo)
@@ -131,6 +131,8 @@ class PerformancePage(QWidget):
         self._tile_columns = 4
         self._reflow_tiles()
         root.addLayout(self.tiles_layout)
+        for tile in (self.tile_cpu, self.tile_ram, self.tile_gpu, self.tile_temp, self.tile_vram):
+            tile.set_loading(True, "Waiting for the first hardware sample…")
 
         # ---- charts + generations ----------------------------------------------------
         scroll = QScrollArea()
@@ -454,8 +456,10 @@ class PerformancePage(QWidget):
             win = int(self.window_combo.currentData() or 300)
             # GPU info refresh (pooled from monitor)
             if isinstance(info, GpuInfo) and info.available:
-                text = f"GPU: {info.name}" + (f" · driver {info.driver}" if info.driver else "")
-                self.gpu_pill.set(text, "success")
+                full = f"GPU: {info.name}" + (f" · driver {info.driver}" if info.driver else "")
+                shown = f"GPU: {elide(info.name, 26)}" + (f" · driver {info.driver}" if info.driver else "")
+                self.gpu_pill.set(shown, "success")
+                self.gpu_pill.setToolTip(full)
             elif not ctx.settings.performance.monitor_gpu:
                 self.gpu_pill.set("GPU monitoring off", "neutral")
             else:
@@ -469,7 +473,11 @@ class PerformancePage(QWidget):
             )
 
         # ----- stat tiles
-        if latest is not None:
+        live_wait = self._live_mode and latest is None
+        if live_wait:
+            self.tile_cpu.set_loading(True, "Waiting for CPU telemetry…")
+            self.tile_ram.set_loading(True, "Waiting for memory telemetry…")
+        elif latest is not None:
             self.tile_cpu.set_value(f"{latest.cpu_percent:.1f} %", f"{ctx.monitor.sampler.cpu_count} logical CPUs")
             if latest.ram_total:
                 self.tile_ram.set_value(
@@ -479,10 +487,13 @@ class PerformancePage(QWidget):
             else:
                 self.tile_ram.set_value("Unavailable", "Memory size could not be read.", tone="neutral")
         else:
-            self.tile_cpu.set_value("Waiting…" if self._live_mode else "No samples", "Sampling has not produced a reading yet.")
-            self.tile_ram.set_value("Waiting…" if self._live_mode else "No samples", "Sampling has not produced a reading yet.")
+            self.tile_cpu.set_value("No samples", "Sampling has not produced a reading yet.")
+            self.tile_ram.set_value("No samples", "Sampling has not produced a reading yet.")
 
-        if latest is not None and gpu_ok and latest.gpu_util is not None:
+        gpu_wait = live_wait and gpu_ok
+        if gpu_wait:
+            self.tile_gpu.set_loading(True, "Detecting GPU utilisation…")
+        elif latest is not None and gpu_ok and latest.gpu_util is not None:
             sub = info.name if isinstance(info, GpuInfo) and info.available and info.name else "NVIDIA GPU"
             self.tile_gpu.set_value(f"{latest.gpu_util:.1f} %", sub, tone="success")
         elif not gpu_ok:
@@ -490,14 +501,18 @@ class PerformancePage(QWidget):
         else:
             self.tile_gpu.set_value("Not reported", "The GPU driver returned no utilization value for this sample.", tone="neutral")
 
-        if latest is not None and gpu_ok and latest.gpu_temp is not None:
+        if gpu_wait:
+            self.tile_temp.set_loading(True, "Reading GPU temperature…")
+        elif latest is not None and gpu_ok and latest.gpu_temp is not None:
             self.tile_temp.set_value(f"{latest.gpu_temp:.0f} °C", "Read from the GPU sensor.")
         elif not gpu_ok:
             self.tile_temp.set_value("Unavailable", reason, tone="neutral")
         else:
             self.tile_temp.set_value("Not reported", "The GPU driver returned no temperature for this sample.", tone="neutral")
 
-        if latest is not None and gpu_ok and latest.vram_total:
+        if gpu_wait:
+            self.tile_vram.set_loading(True, "Reading VRAM usage…")
+        elif latest is not None and gpu_ok and latest.vram_total:
             used = latest.vram_used or 0
             pct = latest.vram_percent if latest.vram_percent is not None else (used / latest.vram_total * 100.0)
             self.tile_vram.set_value(

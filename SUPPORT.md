@@ -13,8 +13,8 @@ Most problems are covered by the [Troubleshooting section](README.md#troubleshoo
 the README. A quick checklist:
 
 - **Run from source or from a release bundle?** Confirm which one and the version
-  (`python -m local_ai_studio --version` or `LocanoAIStudio.exe --version`). In v1.1.0
-  this prints `Locano AI Studio 1.1.0`.
+  (`python -m local_ai_studio --version` or `LocanoAIStudio.exe --version`). In v1.2.0
+  this prints `Locano AI Studio 1.2.0`.
 - **Is `llama-server.exe` installed and working?** Run `llama-server.exe --version` and
   `llama-server.exe --help` in a terminal. Locano does not ship llama.cpp or any model
   files. Keep llama.cpp's DLLs next to the executable, and point Locano to the path in

@@ -48,11 +48,11 @@ _DEFAULT_PAGES = [
 ]
 
 _ACCENT_LABELS = {
-    "violet": "Violet",
-    "blue": "Blue",
+    "cyan": "Cyan (HUD default)",
     "teal": "Teal",
-    "rose": "Rose",
+    "blue": "Blue",
     "amber": "Amber",
+    "rose": "Rose",
 }
 
 _FLASH_WORDS = {"auto", "on", "off"}
@@ -396,7 +396,7 @@ class SettingsPage(QWidget):
     def _on_accent_changed(self, _index: int) -> None:
         if self._loading:
             return
-        key = self.accent_combo.currentData() or "violet"
+        key = self.accent_combo.currentData() or "cyan"
         self._apply("general", lambda s: setattr(s.general.appearance, "accent", key))
 
     def _on_scale_changed(self, value: float) -> None:

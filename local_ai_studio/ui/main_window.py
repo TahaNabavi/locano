@@ -28,7 +28,7 @@ from .pages.runtime import RuntimePage
 from .pages.server import ServerPage
 from .pages.settings import SettingsPage
 from .theme import active_palette, make_stylesheet, set_active_theme
-from .widgets import Pill, Toast, icon_button, make_button, muted, refresh_icons, repolish, set_prop
+from .widgets import Pill, Toast, elide, icon_button, make_button, muted, refresh_icons, repolish, set_prop
 
 log = logging.getLogger(__name__)
 
@@ -44,6 +44,19 @@ _NAV_MAIN: list[tuple[str, str, str, str]] = [
 ]
 _NAV_SETTINGS = ("settings", "Settings", "gear", "Ctrl+,")
 _PAGE_ORDER = [k for k, _l, _i, _s in _NAV_MAIN] + ["settings"]
+
+_NAV_GROUPS: list[tuple[str, tuple[str, ...]]] = [
+    ("WORKSPACE", ("overview", "models", "chat", "playground")),
+    ("SYSTEM", ("server", "runtime", "performance", "neural")),
+]
+_NAV_INDEX = {key: f"{idx + 1:02d}" for idx, (key, _l, _i, _s) in enumerate(_NAV_MAIN)}
+
+_SIDEBAR_W = 240
+_SIDEBAR_COLLAPSED_W = 60
+_SIDEBAR_MARGIN = 12
+_NAV_H = 34
+_FULL_NAV_W = _SIDEBAR_W - 2 * _SIDEBAR_MARGIN
+_COLLAPSED_NAV_W = _SIDEBAR_COLLAPSED_W - 2 * 12
 
 
 class ClickableCard(QFrame):
@@ -83,9 +96,15 @@ class MainWindow(QMainWindow):
 
         self._build_sidebar(root)
 
+        right = QVBoxLayout()
+        right.setContentsMargins(0, 0, 0, 0)
+        right.setSpacing(0)
+        root.addLayout(right, 1)
+        self._build_topbar(right)
+
         self.stack = QStackedWidget()
         self.stack.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        root.addWidget(self.stack, 1)
+        right.addWidget(self.stack, 1)
 
         # ---- pages ------------------------------------------------------------------
         try:
@@ -128,6 +147,7 @@ class MainWindow(QMainWindow):
         ctx.server_state_changed.connect(self._on_server_state)
         ctx.server.facts_changed.connect(lambda _f: self._refresh_chrome())
         ctx.monitor.gpu_info_ready.connect(self._on_gpu_info)
+        ctx.monitor.sample_ready.connect(lambda _s: self._refresh_topbar())
 
         self._restore_geometry()
         self._apply_theme()
@@ -151,62 +171,72 @@ class MainWindow(QMainWindow):
     def _build_sidebar(self, root: QHBoxLayout) -> None:
         sidebar = QFrame()
         sidebar.setObjectName("Sidebar")
-        sidebar.setFixedWidth(252)
+        sidebar.setFixedWidth(_SIDEBAR_W)
         sidebar.setProperty("collapsed", "false")
         root.addWidget(sidebar)
         layout = QVBoxLayout(sidebar)
-        layout.setContentsMargins(14, 16, 14, 12)
-        layout.setSpacing(8)
+        layout.setContentsMargins(_SIDEBAR_MARGIN, 12, _SIDEBAR_MARGIN, 10)
+        layout.setSpacing(5)
 
-        # brand
+        # ---- brand lockup -----------------------------------------------------------
         brand_row = QHBoxLayout()
-        brand_row.setSpacing(10)
+        brand_row.setSpacing(9)
         self.logo_label = QLabel()
-        self.logo_label.setFixedSize(40, 40)
-        brand_row.addWidget(self.logo_label)
+        self.logo_label.setFixedSize(36, 36)
+        brand_row.addWidget(self.logo_label, 0, Qt.AlignVCenter)
         brand_col = QVBoxLayout()
         brand_col.setSpacing(0)
-        title = QLabel(APP_NAME)
+        title = QLabel(APP_NAME.upper())
         title.setObjectName("BrandTitle")
+        title.setMinimumWidth(0)
+        title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         brand_col.addWidget(title)
-        sub = QLabel("Local GGUF workspace")
+        sub = QLabel("AI STUDIO // LOCAL")
         sub.setObjectName("BrandSub")
+        sub.setMinimumWidth(0)
+        sub.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         brand_col.addWidget(sub)
         brand_row.addLayout(brand_col, 1)
+        self._brand_row = brand_row
         layout.addLayout(brand_row)
         layout.addSpacing(4)
 
         self.new_chat_btn = make_button("New chat", variant="primary", icon_name="plus",
                                         tooltip="Start a new chat (Ctrl+N)")
+        self.new_chat_btn.setFixedHeight(_NAV_H)
         self.new_chat_btn.clicked.connect(self._new_chat)
         layout.addWidget(self.new_chat_btn)
-        layout.addSpacing(4)
-
-        section = QLabel("WORKSPACE")
-        section.setObjectName("SidebarSection")
-        layout.addWidget(section)
+        layout.addSpacing(6)
 
         self.nav_buttons: dict[str, QPushButton] = {}
         self.nav_icons: dict[str, tuple[str, str]] = {}
+        self._sidebar_hide_on_collapse: list[QWidget] = [title, sub]
         self._nav_group: list[QPushButton] = []
-        for key, label, icon_name, shortcut in _NAV_MAIN:
-            btn = self._make_nav_button(key, label, icon_name, shortcut)
-            self.nav_buttons[key] = btn
-            layout.addWidget(btn)
-            if key == "neural":
-                # Neutral development badge next to the Neural Studio entry.
-                badge = QLabel("Under Development")
-                badge.setAlignment(Qt.AlignHCenter)
-                badge.setStyleSheet(
-                    "font-size: 10.5px; font-weight: 600; color: #94A3B8; "
-                    "padding: 1px 8px;"
-                )
-                row = QHBoxLayout()
-                row.setContentsMargins(0, 2, 0, 6)
-                row.addStretch(1)
-                row.addWidget(badge)
-                row.addStretch(1)
-                layout.addLayout(row)
+
+        def add_section(text: str) -> None:
+            rule = QFrame()
+            rule.setObjectName("SidebarRule")
+            rule.setFixedHeight(1)
+            layout.addSpacing(2)
+            layout.addWidget(rule)
+            label = QLabel(text)
+            label.setObjectName("SidebarSection")
+            layout.addSpacing(3)
+            layout.addWidget(label)
+            self._sidebar_hide_on_collapse.append(label)
+
+        for group_name, keys in _NAV_GROUPS:
+            add_section(group_name)
+            for key in keys:
+                _k, label, icon_name, shortcut = next(e for e in _NAV_MAIN if e[0] == key)
+                btn = self._make_nav_button(key, label, icon_name, shortcut)
+                self.nav_buttons[key] = btn
+                layout.addWidget(btn)
+                if key == "neural":
+                    tag = QLabel("EXPERIMENTAL BUILD")
+                    tag.setObjectName("SidebarTag")
+                    layout.addWidget(tag)
+                    self._sidebar_hide_on_collapse.append(tag)
 
         layout.addStretch(1)
 
@@ -215,7 +245,7 @@ class MainWindow(QMainWindow):
         self.loaded_card.setCursor(Qt.PointingHandCursor)
         self.loaded_card.clicked.connect(self._on_loaded_card_clicked)
         lc = QVBoxLayout(self.loaded_card)
-        lc.setContentsMargins(11, 9, 11, 10)
+        lc.setContentsMargins(10, 8, 10, 9)
         lc.setSpacing(3)
         lc_top = QHBoxLayout()
         lc_top.setSpacing(6)
@@ -226,8 +256,8 @@ class MainWindow(QMainWindow):
         lc_top.addWidget(self.loaded_pill)
         lc.addLayout(lc_top)
         self.loaded_name = QLabel("No model loaded")
+        self.loaded_name.setObjectName("LoadedName")
         self.loaded_name.setWordWrap(True)
-        self.loaded_name.setStyleSheet("font-weight: 600;")
         lc.addWidget(self.loaded_name)
         self.loaded_sub = QLabel("Choose a GGUF model to begin.")
         self.loaded_sub.setObjectName("MutedSmall")
@@ -235,34 +265,93 @@ class MainWindow(QMainWindow):
         lc.addWidget(self.loaded_sub)
         layout.addWidget(self.loaded_card)
 
+        telemetry = QWidget()
+        telemetry.setObjectName("SidebarTelemetry")
+        tl = QVBoxLayout(telemetry)
+        tl.setContentsMargins(7, 6, 7, 6)
+        tl.setSpacing(3)
         self.gpu_row = self._status_row("gpu")
-        layout.addWidget(self.gpu_row)
+        tl.addWidget(self.gpu_row)
         self.server_row = self._status_row("server")
-        layout.addWidget(self.server_row)
+        tl.addWidget(self.server_row)
+        self.engine_row = self._status_row("cpu")
+        tl.addWidget(self.engine_row)
+        self.telemetry_box = telemetry
+        layout.addWidget(telemetry)
         layout.addSpacing(4)
 
+        rule = QFrame()
+        rule.setObjectName("SidebarRule")
+        rule.setFixedHeight(1)
+        layout.addWidget(rule)
         key, label, icon_name, shortcut = _NAV_SETTINGS
         settings_btn = self._make_nav_button(key, label, icon_name, shortcut)
         self.nav_buttons[key] = settings_btn
         layout.addWidget(settings_btn)
 
-        footer = QLabel(f"v{VERSION} · local-first, no telemetry")
+        footer = QLabel(f"v{VERSION} // LOCAL-FIRST · NO TELEMETRY")
         footer.setObjectName("SidebarFooter")
         footer.setAlignment(Qt.AlignCenter)
+        layout.addSpacing(2)
         layout.addWidget(footer)
+        self._sidebar_hide_on_collapse.append(footer)
 
-        # Collapse toggle button (shown when sidebar is collapsed)
+        # Collapse toggle button (pinned to the outer edge of the sidebar)
         self.sidebar_toggle = QPushButton()
-        self.sidebar_toggle.setFixedSize(32, 32)
+        self.sidebar_toggle.setFixedSize(26, 26)
         self.sidebar_toggle.setCursor(Qt.PointingHandCursor)
         self.sidebar_toggle.setToolTip("Collapse sidebar")
         self.sidebar_toggle.setProperty("variant", "ghost")
         self.sidebar_toggle.clicked.connect(self._toggle_sidebar)
-        root.addWidget(self.sidebar_toggle)
-        self.sidebar_toggle.hide()
 
         self.sidebar = sidebar
         self.sidebar_layout = layout
+
+    def _build_topbar(self, right: QVBoxLayout) -> None:
+        bar = QFrame()
+        bar.setObjectName("TopBar")
+        bar.setFixedHeight(40)
+        h = QHBoxLayout(bar)
+        h.setContentsMargins(10, 0, 14, 0)
+        h.setSpacing(8)
+        h.addWidget(self.sidebar_toggle, 0, Qt.AlignVCenter)
+        self.crumb_root = QLabel("LOCANO")
+        self.crumb_root.setObjectName("TopBarBreadcrumb")
+        h.addWidget(self.crumb_root)
+        sep = QLabel("/")
+        sep.setObjectName("TopBarBreadcrumb")
+        h.addWidget(sep)
+        self.crumb_page = QLabel("OVERVIEW")
+        self.crumb_page.setObjectName("TopBarBreadcrumbActive")
+        h.addWidget(self.crumb_page)
+        h.addStretch(1)
+
+        self._topbar_chips: dict[str, tuple[QWidget, QLabel]] = {}
+        self._topbar_chip_widgets: dict[str, QWidget] = {}
+        self._topbar_dividers: list[QFrame] = []
+        for key, label in (("server", "SERVER"), ("backend", "BACKEND"), ("gpu", "GPU"), ("vram", "VRAM")):
+            if self._topbar_chips:
+                div = QFrame()
+                div.setObjectName("TopBarDivider")
+                div.setFixedSize(1, 14)
+                h.addWidget(div)
+                self._topbar_dividers.append(div)
+            chip = QWidget()
+            chip.setObjectName("TopBarChip")
+            cl = QHBoxLayout(chip)
+            cl.setContentsMargins(0, 0, 0, 0)
+            cl.setSpacing(6)
+            cap = QLabel(label)
+            cap.setObjectName("TopBarChipLabel")
+            cl.addWidget(cap)
+            val = QLabel("—")
+            val.setObjectName("TopBarChipValue")
+            cl.addWidget(val)
+            h.addWidget(chip)
+            self._topbar_chips[key] = (chip, val)
+            self._topbar_chip_widgets[key] = chip
+        self.topbar = bar
+        right.addWidget(bar)
 
     def _make_nav_button(self, key: str, label: str, icon_name: str, shortcut: str) -> QPushButton:
         btn = QPushButton(f"  {label}")
@@ -272,7 +361,8 @@ class MainWindow(QMainWindow):
         btn.setCheckable(True)
         btn.setCursor(Qt.PointingHandCursor)
         btn.setToolTip(f"{label} ({shortcut})")
-        btn.setIconSize(QSize(17, 17))
+        btn.setIconSize(QSize(16, 16))
+        btn.setFixedHeight(_NAV_H)
         btn.clicked.connect(lambda _checked=False, k=key: self.navigate(k))
         self.nav_icons[key] = (icon_name, label)
         return btn
@@ -283,29 +373,27 @@ class MainWindow(QMainWindow):
 
     def _set_sidebar_collapsed(self, collapsed: bool) -> None:
         self.sidebar.setProperty("collapsed", "true" if collapsed else "false")
-        self.sidebar.setFixedWidth(60 if collapsed else 252)
+        self.sidebar.setFixedWidth(_SIDEBAR_COLLAPSED_W if collapsed else _SIDEBAR_W)
         p = active_palette()
-        full_w = 252
-        collapsed_w = 60
+        full_w = _FULL_NAV_W
+        collapsed_w = _COLLAPSED_NAV_W
         for key, btn in self.nav_buttons.items():
             icon_name, label = self.nav_icons[key]
             active = key == self._current_page
             btn.setText("" if collapsed else f"  {label}")
-            btn.setIcon(icon(icon_name, p.accent_hover if active else p.text2, 17))
-            btn.setIconSize(QSize(17, 17))
-            btn.setFixedSize(collapsed_w if collapsed else full_w, 36)
+            btn.setIcon(icon(icon_name, p.accent_hover if active else p.text2, 16))
+            btn.setIconSize(QSize(16, 16))
+            btn.setFixedSize(collapsed_w if collapsed else full_w, _NAV_H)
+            btn.setProperty("tooltipSide", "right" if collapsed else "bottom")
         self.new_chat_btn.setText("" if collapsed else "New chat")
-        self.new_chat_btn.setFixedSize(collapsed_w if collapsed else full_w, 36)
+        self.new_chat_btn.setFixedSize(collapsed_w if collapsed else full_w, _NAV_H)
         self.sidebar_toggle.setToolTip("Expand sidebar" if collapsed else "Collapse sidebar")
         self.sidebar_toggle.setIcon(icon("chevron-right" if collapsed else "chevron-left", p.text2, 14))
         self.sidebar_toggle.show()
         self.loaded_card.setVisible(not collapsed)
-        self.gpu_row.setVisible(not collapsed)
-        self.server_row.setVisible(not collapsed)
-        for key, btn in self.nav_buttons.items():
-            if key == "settings":
-                btn.setText("" if collapsed else "Settings")
-                btn.setFixedSize(collapsed_w if collapsed else full_w, 36)
+        self.telemetry_box.setVisible(not collapsed)
+        for widget in self._sidebar_hide_on_collapse:
+            widget.setVisible(not collapsed)
         repolish(self.sidebar)
         repolish(self.new_chat_btn)
         for btn in self.nav_buttons.values():
@@ -314,18 +402,19 @@ class MainWindow(QMainWindow):
     def _status_row(self, icon_name: str) -> QWidget:
         row = QWidget()
         h = QHBoxLayout(row)
-        h.setContentsMargins(6, 2, 4, 2)
-        h.setSpacing(7)
+        h.setContentsMargins(2, 1, 2, 1)
+        h.setSpacing(6)
         icon_label = QLabel()
-        icon_label.setFixedSize(16, 16)
+        icon_label.setFixedSize(14, 14)
         h.addWidget(icon_label)
         text = QLabel("")
-        text.setObjectName("MutedSmall")
+        text.setObjectName("StatusRowText")
         text.setWordWrap(False)
         text.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         h.addWidget(text, 1)
         row._icon_label = icon_label  # type: ignore[attr-defined]
         row._text_label = text  # type: ignore[attr-defined]
+        row._icon_name = icon_name  # type: ignore[attr-defined]
         return row
 
     # ================================================================== shortcuts & tray
@@ -428,7 +517,7 @@ class MainWindow(QMainWindow):
             return base
         painter = QPainter(pix)
         painter.setRenderHint(QPainter.Antialiasing, True)
-        painter.setPen(QColor("#0B0D12"))
+        painter.setPen(QColor(active_palette().bg))
         painter.setBrush(QColor(color))
         painter.drawEllipse(QRectF(42, 42, 22, 22))
         painter.end()
@@ -539,23 +628,27 @@ class MainWindow(QMainWindow):
         except Exception:
             log.exception("Could not apply theme")
             palette = active_palette()
-        self.logo_label.setPixmap(draw_logo(40))
+        self.logo_label.setPixmap(draw_logo(36))
         p = palette
-        self.new_chat_btn.setIcon(icon("plus", p.on_accent, 17))
+        self.new_chat_btn.setIcon(icon("plus", p.on_accent, 16))
+        self.new_chat_btn.setFixedHeight(_NAV_H)
         collapsed = self.sidebar.property("collapsed") == "true" if hasattr(self, "sidebar") else False
-        full_w = 252
-        collapsed_w = 60
+        full_w = _FULL_NAV_W
+        collapsed_w = _COLLAPSED_NAV_W
         for key, btn in self.nav_buttons.items():
             icon_name, _label = self.nav_icons[key]
             active = key == self._current_page
             set_prop(btn, "active", "true" if active else "false")
-            btn.setIcon(icon(icon_name, p.accent_hover if active else p.text2, 17))
+            btn.setIcon(icon(icon_name, p.accent_hover if active else p.text2, 16))
+            btn.setIconSize(QSize(16, 16))
             btn.setText("" if collapsed else f"  {_label}")
-            btn.setFixedSize(collapsed_w if collapsed else full_w, 36)
+            btn.setFixedSize(collapsed_w if collapsed else full_w, _NAV_H)
         if hasattr(self, "new_chat_btn"):
             self.new_chat_btn.setText("" if collapsed else "New chat")
-            self.new_chat_btn.setFixedSize(collapsed_w if collapsed else full_w, 36)
+            self.new_chat_btn.setFixedSize(collapsed_w if collapsed else full_w, _NAV_H)
+        self.sidebar_toggle.setIcon(icon("chevron-right" if collapsed else "chevron-left", p.text2, 14))
         self._refresh_status_rows()
+        self._refresh_topbar()
         self._refresh_tray_icon()
         refresh_icons(self)
         for key, page in self.pages.items():
@@ -570,19 +663,23 @@ class MainWindow(QMainWindow):
     def _refresh_nav_state(self) -> None:
         p = active_palette()
         collapsed = self.sidebar.property("collapsed") == "true" if hasattr(self, "sidebar") else False
-        full_w = 252
-        collapsed_w = 60
+        full_w = _FULL_NAV_W
+        collapsed_w = _COLLAPSED_NAV_W
         for key, btn in self.nav_buttons.items():
             active = key == self._current_page
             btn.setChecked(active)
             set_prop(btn, "active", "true" if active else "false")
             icon_name, _label = self.nav_icons[key]
-            btn.setIcon(icon(icon_name, p.accent_hover if active else p.text2, 17))
+            btn.setIcon(icon(icon_name, p.accent_hover if active else p.text2, 16))
+            btn.setIconSize(QSize(16, 16))
             btn.setText("" if collapsed else f"  {_label}")
-            btn.setFixedSize(collapsed_w if collapsed else full_w, 36)
+            btn.setFixedSize(collapsed_w if collapsed else full_w, _NAV_H)
         if hasattr(self, "new_chat_btn"):
             self.new_chat_btn.setText("" if collapsed else "New chat")
-            self.new_chat_btn.setFixedSize(collapsed_w if collapsed else full_w, 36)
+            self.new_chat_btn.setFixedSize(collapsed_w if collapsed else full_w, _NAV_H)
+        if hasattr(self, "crumb_page"):
+            title = next((lbl for k, lbl, _i, _s in _NAV_MAIN if k == self._current_page), "Settings")
+            self.crumb_page.setText(title.upper())
 
     def _on_settings_changed(self, _settings: Any) -> None:
         self._refresh_chrome()
@@ -599,7 +696,95 @@ class MainWindow(QMainWindow):
             return
         self._refresh_loaded_card()
         self._refresh_status_rows()
+        self._refresh_topbar()
         self._refresh_tray_icon()
+
+    def _set_chip(self, key: str, text: str, tone: str = "", tooltip: str = "") -> None:
+        pair = getattr(self, "_topbar_chips", {}).get(key)
+        if not pair:
+            return
+        _widget, value = pair
+        value.setText(text)
+        set_prop(value, "tone", tone)
+        value.setToolTip(tooltip)
+        pair[0].setToolTip(tooltip)
+
+    def _refresh_topbar(self) -> None:
+        if not hasattr(self, "_topbar_chips"):
+            return
+        ctx = self.ctx
+        p = active_palette()
+        facts = ctx.server.facts
+        state = facts.state
+        port = facts.runtime.port if facts.runtime is not None else None
+        state_tone = {
+            "running": "success", "starting": "warning", "stopping": "warning",
+            "error": "danger",
+        }.get(state, "")
+        state_text = {
+            "running": f"RUNNING :{port}" if port else "RUNNING",
+            "starting": "STARTING", "stopping": "STOPPING", "error": "ERROR",
+        }.get(state, "STOPPED")
+        self._set_chip("server", state_text, state_tone,
+                       f"{facts.api_base}\n{facts.health_detail or STATE_TEXT.get(state, state)}")
+
+        caps = ctx.capabilities
+        if getattr(ctx, "backend_checking", False):
+            self._set_chip("backend", "CHECKING", "warning", "Validating llama-server in the background.")
+        elif caps is None:
+            self._set_chip("backend", "NOT VALIDATED", "")
+        elif caps.ok:
+            version = (caps.version or "").split(" ")[0]
+            self._set_chip("backend", f"LLAMA.CPP {version}".strip(), "success",
+                           f"llama-server {caps.version or ''}\n{len(caps.flags)} capability flags")
+        else:
+            self._set_chip("backend", "UNAVAILABLE", "danger", caps.error or "Backend not available")
+
+        info = getattr(ctx.monitor, "gpu_info", None)
+        if not ctx.settings.performance.monitor_gpu:
+            self._set_chip("gpu", "OFF", "")
+        elif isinstance(info, GpuInfo) and info.available:
+            name = info.name or "NVIDIA GPU"
+            display = name.upper()
+            if self.width() < 1400:
+                display = elide(display, 22)
+            self._set_chip("gpu", display, "success",
+                           f"{name}\nVRAM: {info.total_vram / (1024 ** 3):.1f} GB" if info.total_vram else name)
+        elif isinstance(info, GpuInfo) and info.reason and info.reason not in ("Not initialised", "GPU monitoring initialising…"):
+            self._set_chip("gpu", "N/A", "warning", info.reason)
+        else:
+            self._set_chip("gpu", "PROBING", "accent", "Reading GPU availability from the driver.")
+
+        latest = ctx.monitor.latest()
+        if latest is not None and latest.vram_used is not None and latest.vram_total:
+            pct = latest.vram_used / latest.vram_total * 100.0
+            self._set_chip(
+                "vram",
+                f"{latest.vram_used / (1024 ** 3):.1f}/{latest.vram_total / (1024 ** 3):.1f} GB",
+                "warning" if pct >= 90 else "accent",
+                f"VRAM in use: {pct:.0f}%",
+            )
+        else:
+            self._set_chip("vram", "—")
+        self._layout_topbar_chips()
+        del p
+
+    def _layout_topbar_chips(self) -> None:
+        if not hasattr(self, "_topbar_chip_widgets"):
+            return
+        width = self.width()
+        if width >= 1280:
+            visible = ["server", "backend", "gpu", "vram"]
+        elif width >= 1040:
+            visible = ["server", "gpu"]
+        else:
+            visible = ["server"]
+        order = ["server", "backend", "gpu", "vram"]
+        for key, chip in self._topbar_chip_widgets.items():
+            chip.setVisible(key in visible)
+        for index, divider in enumerate(self._topbar_dividers):
+            a, b = order[index], order[index + 1]
+            divider.setVisible(a in visible and b in visible)
 
     def _refresh_loaded_card(self) -> None:
         ctx = self.ctx
@@ -694,6 +879,27 @@ class MainWindow(QMainWindow):
             srv_text.setText("Server · stopped")
             srv_text.setToolTip(f"Will listen on {runtime.host}:{runtime.port} when started.")
 
+        # backend row
+        eng_icon: QLabel = self.engine_row._icon_label  # type: ignore[attr-defined]
+        eng_text: QLabel = self.engine_row._text_label  # type: ignore[attr-defined]
+        caps = ctx.capabilities
+        if getattr(ctx, "backend_checking", False):
+            eng_icon.setPixmap(pixmap("cpu", p.accent, 14))
+            eng_text.setText("Engine · validating…")
+            eng_text.setToolTip("Checking llama-server in the background.")
+        elif caps is not None and caps.ok:
+            eng_icon.setPixmap(pixmap("cpu", p.success, 14))
+            eng_text.setText("Engine · ready")
+            eng_text.setToolTip(f"llama.cpp {caps.version or ''} · {caps.backend_id or 'llama-server'}")
+        elif caps is not None:
+            eng_icon.setPixmap(pixmap("cpu", p.warning, 14))
+            eng_text.setText("Engine · unavailable")
+            eng_text.setToolTip(caps.error or "llama-server could not be validated.")
+        else:
+            eng_icon.setPixmap(pixmap("cpu", p.text3, 14))
+            eng_text.setText("Engine · not validated")
+            eng_text.setToolTip("Validate the backend in Settings → Inference.")
+
     def _show_toast(self, text: str, tone: str = "info") -> None:
         if not text:
             return
@@ -730,6 +936,10 @@ class MainWindow(QMainWindow):
                     max(12, parent.height() - self.toast.height() - 28),
                 )
         # Auto-collapse sidebar on narrow windows
+        if hasattr(self, "_topbar_chips"):
+            self._refresh_topbar()
+        else:
+            self._layout_topbar_chips()
         if hasattr(self, "sidebar"):
             narrow = self.width() < 1280
             currently = self.sidebar.property("collapsed") == "true"

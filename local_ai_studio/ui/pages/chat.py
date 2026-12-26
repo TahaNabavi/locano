@@ -27,7 +27,8 @@ from ..icons import icon, pixmap
 from ..markdown import RenderedMarkdown, markdown_css, render_markdown
 from ..theme import active_palette
 from ..widgets import (
-    Banner, Card, ComposerEdit, IconBadge, ParamsPanel, Pill, SearchField, caption, clear_layout,
+    Banner, Card, ComposerEdit, IconBadge, LoadingBar, ParamsPanel, Pill, SearchField, caption,
+    clear_layout,
     elide, fmt_ago, fmt_clock, human_bytes, icon_button, make_button, muted, refresh_icons,
     repolish, set_combo_data, set_prop,
 )
@@ -405,8 +406,10 @@ class ChatPage(QWidget):
 
         sb_top = QHBoxLayout()
         sb_top.setSpacing(6)
+        self._sb_top = sb_top
         sb_title = QLabel("Conversations")
         sb_title.setObjectName("SectionTitle")
+        self._sb_title = sb_title
         sb_top.addWidget(sb_title, 1)
         self.new_btn = make_button("New chat", variant="subtle", icon_name="plus", small=True, tooltip="Start a new chat (Ctrl+N)")
         self.new_btn.clicked.connect(self.new_chat)
@@ -437,6 +440,10 @@ class ChatPage(QWidget):
         sb.addWidget(self.history_empty)
         self.persistence_note = muted("Conversations are stored only on this computer.", small=True, wrap=True)
         sb.addWidget(self.persistence_note)
+        self._history_empty_wanted = True
+        self._history_sidebar_parts = (
+            self._sb_title, self.new_btn, self.search, self.history_scroll, self.persistence_note,
+        )
         root.addWidget(self.sidebar)
 
         # ---- centre column ---------------------------------------------------------
@@ -489,6 +496,9 @@ class ChatPage(QWidget):
         action_row.addWidget(self.clear_btn)
         top_bar.addLayout(action_row)
         centre.addLayout(top_bar)
+
+        self.model_load_bar = LoadingBar()
+        centre.addWidget(self.model_load_bar)
 
         self.banner = Banner("", "error")
         self.banner.set_action("Choose a model", lambda: ctx.navigate("models"))
@@ -702,13 +712,11 @@ class ChatPage(QWidget):
             if persist
             else "Saving is off (Settings → Chat): chats are kept in memory and vanish when you leave this page."
         )
+        self._history_empty_wanted = not conversations
         if not conversations:
             self.history_empty.setText(
                 "No conversations match your search." if term else "No conversations yet. Your chats will appear here."
             )
-            self.history_empty.show()
-        else:
-            self.history_empty.hide()
         active_id = self._conv.id if self._conv is not None else ""
         for conv in conversations:
             row = ConversationRow(conv, conv.id == active_id)
@@ -717,6 +725,7 @@ class ChatPage(QWidget):
             row.delete_requested.connect(self._delete_conversation)
             self.history_layout.addWidget(row)
         self.history_layout.addStretch(1)
+        self._apply_history_sidebar_state()
 
     def _rename_conversation(self, conv_id: str) -> None:
         conv = self.ctx.conversations.get(conv_id)
@@ -998,9 +1007,22 @@ class ChatPage(QWidget):
         self.sidebar_toggle_btn.setIcon(icon("chevron-right" if self._sidebar_collapsed else "chevron-left", active_palette().text2, 13))
         self.sidebar_toggle_btn.setToolTip("Expand conversations" if self._sidebar_collapsed else "Collapse conversations")
         self.sidebar.setFixedWidth(56 if self._sidebar_collapsed else 264)
+        self._apply_history_sidebar_state()
         repolish(self.sidebar)
         repolish(self.sidebar_toggle_btn)
         self._adjust_panel_widths()
+
+    def _apply_history_sidebar_state(self) -> None:
+        """Hide history controls when the sidebar is collapsed to a rail."""
+        if not hasattr(self, "_history_sidebar_parts"):
+            return
+        collapsed = self._sidebar_collapsed
+        for widget in self._history_sidebar_parts:
+            widget.setVisible(not collapsed)
+        self.history_empty.setVisible((not collapsed) and self._history_empty_wanted)
+        self._sb_top.setAlignment(
+            self.sidebar_toggle_btn, Qt.AlignHCenter if collapsed else Qt.AlignRight
+        )
 
     def _adjust_panel_widths(self) -> None:
         """Adjust fixed panel widths based on collapsed state."""
@@ -1029,6 +1051,7 @@ class ChatPage(QWidget):
         self.model_combo.blockSignals(False)
 
         apply_state_pill(self.state_pill, state, prefix="Server")
+        self.model_load_bar.setVisible(state in ("starting", "stopping"))
         self._welcome_hint_refresh()
         self._update_send_button()
         self._update_context_note()

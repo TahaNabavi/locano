@@ -17,8 +17,9 @@ from ...services.system import GpuInfo, SystemSample
 from ..icons import icon
 from ..theme import active_palette
 from ..widgets import (
-    Card, EmptyState, IconBadge, PageHeader, Pill, StatTile, caption, clear_layout, fmt_ago,
-    fmt_clock, fmt_uptime, human_bytes, make_button, muted, refresh_icons, set_prop,
+    Card, EmptyState, IconBadge, LoadingBar, LoadingState, PageHeader, Pill, StatTile, caption,
+    clear_layout, fmt_ago, fmt_clock, fmt_uptime, human_bytes, make_button, muted,
+    refresh_icons, set_prop,
 )
 from .common import STATE_TEXT, STATE_TONE, apply_state_pill, fmt_num, fmt_tps, safe_load_model
 
@@ -98,6 +99,8 @@ class OverviewPage(QWidget):
         self.backend_card = Card("Inference backend", "Process, endpoint and API health.", "server", margins=(18, 16, 18, 16), spacing=10)
         self.backend_pill = Pill("Not validated", "neutral")
         self.backend_card.add_action(self.backend_pill)
+        self.backend_bar = LoadingBar()
+        self.backend_card.body.addWidget(self.backend_bar)
         self.backend_rows = QVBoxLayout()
         self.backend_rows.setContentsMargins(0, 0, 0, 0)
         self.backend_rows.setSpacing(7)
@@ -147,6 +150,10 @@ class OverviewPage(QWidget):
         self.gpu_tile = StatTile("gpu", "GPU utilisation", "success")
         self.vram_tile = StatTile("layers", "GPU memory (VRAM)", "warning")
         self._overview_tiles = [self.cpu_tile, self.ram_tile, self.gpu_tile, self.vram_tile]
+        self.cpu_tile.set_loading(True, "Waiting for CPU telemetry…")
+        self.ram_tile.set_loading(True, "Waiting for memory telemetry…")
+        self.gpu_tile.set_loading(True, "Detecting GPU sensor…")
+        self.vram_tile.set_loading(True, "Waiting for VRAM telemetry…")
         self._overview_tile_cols = 4
         self._reflow_overview_tiles()
         root.addLayout(self.tiles_layout)
@@ -250,6 +257,8 @@ class OverviewPage(QWidget):
         ctx.conversations_changed.connect(self._refresh_conversations)
         ctx.library_changed.connect(lambda _s: self._refresh_recent_models())
         ctx.settings_changed.connect(lambda _s: self._refresh_server())
+        ctx.backend_checking_changed.connect(lambda _b: self._refresh_server())
+        ctx.backend_status_changed.connect(lambda _c: self._refresh_server())
         ctx.monitor.sample_ready.connect(self._on_sample)
         ctx.monitor.gpu_info_ready.connect(self._on_gpu_info)
         ctx.monitor.tracker.activity_changed.connect(self._on_activity)
@@ -422,11 +431,15 @@ class OverviewPage(QWidget):
         facts = ctx.server.facts
         state = facts.state
         caps = ctx.capabilities
+        checking = bool(getattr(ctx, "backend_checking", False))
         apply_state_pill(self.backend_pill, state, prefix="Server")
+        self.backend_bar.setVisible(checking)
+        if checking:
+            self.backend_pill.set("Validating…", "warning")
 
         if caps is None:
-            backend_text = "llama.cpp · not validated"
-            self.backend_pill.set("Not validated", "warning")
+            backend_text = "llama.cpp · validating…" if checking else "llama.cpp · not validated"
+            self.backend_pill.set("Validating…" if checking else "Not validated", "warning")
         elif not caps.ok:
             backend_text = f"llama.cpp · {caps.error[:60]}" if caps.error else "llama.cpp · unavailable"
             if state not in ("running", "starting", "stopping"):

@@ -10,7 +10,7 @@ on:
   workflow_call:
     inputs:
       version:
-        description: "Plain version to build (for example 1.1.0). Empty uses the source version."
+        description: "Plain version to build (for example 1.2.0). Empty uses the source version."
         required: false
         type: string
         default: ""
@@ -42,7 +42,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Optional plain version (for example 1.1.0). Leave empty to use the source version."
+        description: "Optional plain version (for example 1.2.0). Leave empty to use the source version."
         required: false
         type: string
         default: ""

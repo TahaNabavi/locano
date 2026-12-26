@@ -21,7 +21,7 @@ from ..dialogs import FoldersDialog
 from ..icons import icon
 from ..theme import active_palette
 from ..widgets import (
-    Banner, Card, EmptyState, IconBadge, LoadingBar, PageHeader, Pill, SearchField,
+    Banner, Card, EmptyState, IconBadge, LoadingBar, LoadingState, PageHeader, Pill, SearchField,
     caption, clear_layout, elide, fmt_ago, fmt_datetime, human_bytes, make_button, muted,
     refresh_icons, repolish, set_combo_data, vline,
 )
@@ -180,6 +180,20 @@ class ModelsPage(QWidget):
         th.addWidget(self.table)
         self.list_stack.addWidget(table_host)
 
+        loading_host = QFrame()
+        loading_host.setObjectName("Card")
+        lh = QVBoxLayout(loading_host)
+        lh.setContentsMargins(12, 12, 12, 12)
+        lh.setSpacing(8)
+        self.library_loading = LoadingState(
+            "Scanning model folders",
+            "Looking for .gguf files — layouts fill in as real results arrive.",
+            mode="skeleton", rows=5,
+        )
+        lh.addWidget(self.library_loading)
+        lh.addStretch(1)
+        self.list_stack.addWidget(loading_host)
+
         self.empty = EmptyState(
             "layers",
             "No models yet",
@@ -268,6 +282,8 @@ class ModelsPage(QWidget):
         self._update_header()
 
     def _refresh(self) -> None:
+        if self._scanning:
+            return
         self._scan_error = ""
         self.ctx.scan_library()
 
@@ -284,16 +300,20 @@ class ModelsPage(QWidget):
         self.loading_bar.show()
         self.scan_label.setText("Scanning folders for GGUF files…")
         self.refresh_btn.setEnabled(False)
+        self.refresh_btn.setText("Scanning…")
         self._update_header()
         self._update_empty_state()
+        self._render_details()
 
     def _on_scan_progress(self, message: str) -> None:
         self.scan_label.setText(message)
+        self.library_loading.set_detail(message)
 
     def _on_scan_finished(self) -> None:
         self._scanning = False
         self.loading_bar.hide()
         self.refresh_btn.setEnabled(True)
+        self.refresh_btn.setText("Refresh")
         snap = self.ctx.snapshot
         if not self._scan_error:
             self.scan_label.setText(
@@ -310,9 +330,12 @@ class ModelsPage(QWidget):
         self._scan_error = message
         self.loading_bar.hide()
         self.refresh_btn.setEnabled(True)
+        self.refresh_btn.setText("Refresh")
         self.scan_label.setText("Scan failed")
         self._update_alerts()
         self._update_header()
+        self._update_empty_state()
+        self._render_details()
 
     def _on_library_changed(self, _snapshot: Any) -> None:
         self._reload_filters()
@@ -568,22 +591,26 @@ class ModelsPage(QWidget):
             self._selected_key = None
             table.clearSelection()
 
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        if hasattr(self, "details_scroll"):
+            self.details_scroll.verticalScrollBar().setValue(0)
+
     def _update_empty_state(self) -> None:
         entries = self._visible_entries
         if entries:
             self.list_stack.setCurrentIndex(0)
             return
-        self.list_stack.setCurrentIndex(1)
         all_entries = self._all_entries()
         snap = self.ctx.snapshot
+        if self._scanning and not all_entries:
+            self.list_stack.setCurrentIndex(1)
+            return
+        self.list_stack.setCurrentIndex(2)
         if all_entries:
             self.empty.title_label.setText("No models match these filters")
             self.empty.text_label.setText("Adjust the search or filter options to see more of your library.")
             self.empty.set_action("Clear filters", self._clear_filters)
-        elif not snap.scanned_at and self._scanning:
-            self.empty.title_label.setText("Scanning your model folders…")
-            self.empty.text_label.setText("Looking for .gguf files in the folders you configured.")
-            self.empty.set_action("", lambda: None)
         elif not self.ctx.settings.models.directories:
             self.empty.title_label.setText("No model folders yet")
             self.empty.text_label.setText("Add a folder containing GGUF files, or download a model from Hugging Face.")
@@ -614,6 +641,7 @@ class ModelsPage(QWidget):
                 self._validation_message = None
                 self._validation_for = ""
                 self._render_details()
+                self.details_scroll.verticalScrollBar().setValue(0)
 
     def _selected_entry(self) -> ModelEntry | None:
         if not self._selected_key:
@@ -634,6 +662,14 @@ class ModelsPage(QWidget):
         clear_layout(body)
         entry = self._selected_entry()
         p = active_palette()
+        if entry is None and self._scanning and not self._all_entries():
+            body.addWidget(LoadingState(
+                "Reading model metadata",
+                "Details appear as soon as the library scan completes.",
+                mode="skeleton", rows=6,
+            ))
+            body.addStretch(1)
+            return
         if entry is None:
             icon_badge = IconBadge("layers", "neutral", 48, 24)
             body.addWidget(icon_badge, 0, Qt.AlignHCenter)
@@ -702,7 +738,7 @@ class ModelsPage(QWidget):
         path_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         path_label.setStyleSheet(
             f"color: {p.text2}; font-family: 'Cascadia Mono','Consolas',monospace; font-size: 8.3pt; "
-            f"background: {p.bg}; border: 1px solid {p.border_soft}; border-radius: 8px; padding: 8px;"
+            f"background: {p.bg}; border: 1px solid {p.border_soft}; border-radius: 3px; padding: 8px;"
         )
         body.addWidget(path_label)
 

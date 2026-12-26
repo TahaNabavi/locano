@@ -2,8 +2,8 @@
 
 Usage:
     python scripts/build/validate_version.py
-    python scripts/build/validate_version.py --version 1.1.0
-    python scripts/build/validate_version.py --tag v1.1.0 --github-output
+    python scripts/build/validate_version.py --version 1.2.0
+    python scripts/build/validate_version.py --tag v1.2.0 --github-output
 """
 
 from __future__ import annotations
@@ -26,8 +26,8 @@ from _common import (  # noqa: E402
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--tag", default="", help="Git tag to validate, e.g. v1.1.0")
-    parser.add_argument("--version", default="", help="Plain version to validate, e.g. 1.1.0")
+    parser.add_argument("--tag", default="", help="Git tag to validate, e.g. v1.2.0")
+    parser.add_argument("--version", default="", help="Plain version to validate, e.g. 1.2.0")
     parser.add_argument(
         "--github-output",
         action="store_true",
@@ -45,7 +45,7 @@ def main(argv: list[str] | None = None) -> int:
             if not TAG_RE.fullmatch(args.tag):
                 raise BuildError(
                     f"Invalid release tag {args.tag!r}. Tags must use the form "
-                    "vMAJOR.MINOR.PATCH with no leading zeros, e.g. v1.1.0."
+                    "vMAJOR.MINOR.PATCH with no leading zeros, e.g. v1.2.0."
                 )
             tag = args.tag
             expected = tag[1:]

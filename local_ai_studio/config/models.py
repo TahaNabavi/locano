@@ -20,14 +20,17 @@ DEFAULT_SYSTEM_PROMPT = (
 )
 
 ACCENTS = {
-    "violet": "#8B7CFF",
+    "cyan": "#22D3EE",
+    "teal": "#2DD4BF",
     "blue": "#5B9BFF",
-    "teal": "#2FC7B4",
-    "rose": "#F2789F",
-    "amber": "#F2A65A",
+    "amber": "#F2B65A",
+    "rose": "#F472B6",
 }
 
-THEMES = {"dark": "Dark", "midnight": "Midnight"}
+# Accent names from earlier releases that are upgraded to the new design default.
+_LEGACY_ACCENTS = {"violet": "cyan"}
+
+THEMES = {"dark": "Graphite", "midnight": "Obsidian"}
 
 LOG_LEVELS = ["DEBUG", "INFO", "WARNING", "ERROR"]
 
@@ -44,7 +47,7 @@ def _common_model_dirs() -> list[str]:
 
 class AppearanceSettings(BaseModel):
     theme: Literal["dark", "midnight"] = "dark"
-    accent: Literal["violet", "blue", "teal", "rose", "amber"] = "violet"
+    accent: Literal["cyan", "teal", "blue", "amber", "rose", "violet"] = "cyan"
     ui_scale: float = Field(default=1.0, ge=0.8, le=1.5)
 
     @field_validator("ui_scale")
@@ -237,7 +240,7 @@ class AppSettings(BaseModel):
 
     @property
     def accent_hex(self) -> str:
-        return ACCENTS.get(self.general.appearance.accent, ACCENTS["violet"])
+        return ACCENTS.get(self.general.appearance.accent, ACCENTS["cyan"])
 
 
 FLAG_LIKE = re.compile(r"^--?[A-Za-z0-9][A-Za-z0-9-]*$")

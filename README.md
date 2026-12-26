@@ -3,15 +3,15 @@
   <h1>Locano</h1>
   <p><strong>Your Local AI Manager</strong></p>
   <p>A modern desktop application for managing, running, and interacting with local AI models.</p>
-  <p>Windows 10/11 x64 · Python 3.11+ · Version 1.1.0 · MIT License</p>
+  <p>Windows 10/11 x64 · Python 3.11+ · Version 1.2.0 · MIT License</p>
 </div>
 
 ![Locano — Your Local AI Manager](docs/images/banner.webp)
 
-> **Naming note (v1.1.0)**
+> **Naming note (v1.2.0)**
 > Locano is the project name; the Windows application is **Locano AI Studio**. The
 > window title, sidebar, tray menu, setup wizard and CLI output (`Locano AI Studio
-> 1.1.0`) use that name, and the packaged executable is `LocanoAIStudio.exe` in
+> 1.2.0`) use that name, and the packaged executable is `LocanoAIStudio.exe` in
 > `dist\LocanoAIStudio\`. Some internal identifiers keep the original working name for
 > compatibility: the Python package is `local_ai_studio`, the default data directory is
 > `%APPDATA%\LocalAIStudio`, and environment variables are prefixed `LOCAL_AI_STUDIO_`.
@@ -42,8 +42,10 @@
 Locano AI Studio is a local-first Windows desktop application for discovering,
 downloading, running and chatting with GGUF language models through
 [llama.cpp](https://github.com/ggml-org/llama.cpp). It is a PySide6 (Qt 6) application
-with a dark, spacious interface backed by real process management, real GPU/RAM
-telemetry and SQLite persistence.
+with a dark, technical HUD-style interface backed by real process management, real
+GPU/RAM telemetry and SQLite persistence. A startup splash reports the real
+initialization stages, and pages show skeletons or inline loading bars only while
+genuinely asynchronous work is in flight.
 
 Everything the application manages stays on your computer: models, conversations,
 settings, logs and performance samples. There is no telemetry, no analytics and no
@@ -53,9 +55,21 @@ header instead of being guessed.
 
 ## Main features
 
+- **HUD-style interface** — Graphite (`dark`) and Obsidian (`midnight`) near-black
+  surfaces with an electric cyan default accent (plus teal, blue, amber and rose),
+  hairline panels, compact technical telemetry, a status-chip top bar, a collapsible
+  grouped sidebar and responsive layouts down to 1280×720 (minimum window 960×640).
+  A splash screen tracks the real startup stages and the main window opens only when it
+  is built.
 - **Overview** — live view of the loaded model, backend version, server state, GPU
   utilisation, VRAM, RAM, CPU, inference activity, recent conversations, recently used
   models and quick actions.
+- **Runtime** — run several local model instances side by side with per-instance
+  processes, reserved ports, health checks, bounded log buffers and saved configuration.
+  Resource intelligence adds machine-wide and per-process telemetry, alert thresholds,
+  budgets, admission scheduling (accepted / warning / queued / rejected), priority
+  ordering, retries, idle unload with an active-request guard, and GGUF-metadata memory
+  estimates with pre-launch reports.
 - **Models** — recursive GGUF scan of your chosen folders, metadata read from the file
   itself (architecture, parameter count, context length, quantisation, GGUF version and
   more), search/filter/sort, duplicate and missing-file detection, file validation, and
@@ -87,24 +101,37 @@ header instead of being guessed.
   sections with validation and persistence.
 - **System tray** — minimize or close to tray, live status badge, open, new chat,
   start/stop server and exit. Optional launch at Windows startup.
+- **Neural Studio (under development)** — inspect GGUF architecture from real model
+  bytes: component tree, 3D neural graph, live inference metrics, token inspector,
+  attention/activation panel placeholders, static MoE structure and optional real
+  tensor events through the Locano Probe. Capability probing shows skeleton tiles until
+  the backend result settles. Panels that the standard llama.cpp API does not expose
+  are reported honestly as unavailable.
 - **Built-in presets** — Balanced, Creative, Precise, Coding and Step-by-step, plus
   custom presets with their own sampling parameters.
 
 ## Screenshots
 
-The screenshots below were captured from the real v1.1.0 application with its built-in
-`--smoke-test` capture on Windows 11 (fresh data directory, real `llama-server`
-detection, and one Qwen2.5-1.5B-Instruct Q4_K_M model in `C:\AI\models`). They show the
-current Locano AI Studio build. Provenance, capture instructions and optional screenshots
-still to be supplied are documented in [`docs/images/README.md`](docs/images/README.md).
+The screenshots below were captured from the real v1.2.0 application at 1400×900 on
+Windows 11 with its built-in `--smoke-test` capture (isolated data directory, real
+`llama-server` detection, and one Qwen2.5-1.5B-Instruct Q4_K_M model in `C:\AI\models`).
+The Neural Studio image was captured from the same build after its backend capability
+probe settled. Provenance and capture instructions are documented in
+[`docs/images/README.md`](docs/images/README.md).
 
 | Overview | Models |
 | --- | --- |
 | ![Overview page](docs/images/screenshot-overview.png) | ![Models page](docs/images/screenshot-models.png) |
 | **Chat** | **Playground** |
 | ![Chat page](docs/images/screenshot-chat.png) | ![Playground page](docs/images/screenshot-playground.png) |
-| **Server** | **Performance** |
-| ![Server page](docs/images/screenshot-server.png) | ![Performance page](docs/images/screenshot-performance.png) |
+| **Server** | **Runtime** |
+| ![Server page](docs/images/screenshot-server.png) | ![Runtime page](docs/images/screenshot-runtime.png) |
+| **Performance** | **Neural Studio (under development)** |
+| ![Performance page](docs/images/screenshot-performance.png) | ![Neural Studio page](docs/images/screenshot-neural.png) |
+
+Startup splash shown while the real initialization stages run:
+
+<img src="docs/images/screenshot-splash.png" alt="Startup splash" width="620" />
 
 The banner at the top of this page is the official Locano brand artwork. It is a
 branding preview; the screenshots in the table are the actual application UI.
@@ -150,16 +177,19 @@ Key design points:
   messages, presets, model index, downloads, usage and metric sessions live in SQLite
   in WAL mode (`studio.db`); the Hugging Face token lives in a DPAPI-encrypted
   `secrets.dat`.
-- **Design system.** Dark palette (`#0B0D12` background, `#10131B` sidebar, `#141923`
-  surfaces, `#8B7CFF` accent, `#39C98A` success), plus a Midnight theme and selectable
-  accent colours. SVG stroke icons are rendered at 2× density through `QSvgRenderer`;
-  Qt stylesheets are generated from theme tokens.
+- **Design system.** Dark cyber-minimalist HUD: Graphite (`dark`: `#0B0D12` background,
+  `#10131B` sidebar, `#141923` surfaces) and Obsidian (`midnight`) near-black themes,
+  electric cyan default accent (`#22D3EE`, with teal, blue, amber and rose choices and
+  `#39C98A` success), hairline borders, corner registration marks, uppercase
+  micro-labels and controlled 5 px / 3 px radii. SVG stroke icons are rendered at 2×
+  density through `QSvgRenderer`; Qt stylesheets are generated from theme tokens, with
+  shared shimmer/spinner/loading-bar primitives for asynchronous work.
 
 ### Repository layout
 
 ```text
 local_ai_studio/   application package (services, UI, storage, backends)
-tests/             pytest suite (359 tests) with isolated temp data directories
+tests/             pytest suite (435 tests) with isolated temp data directories
 tools/             developer scripts (icon generator, checks, diagnostics)
 packaging/         PyInstaller spec, Inno Setup script, version resource, package README, build.ps1
 scripts/build/     CI/build/release scripts (build, validation, checksums, release notes)
@@ -205,9 +235,9 @@ download; the model files themselves are not included in this repository.
 
 ## Project status
 
-Locano AI Studio v1.1.0 is feature-complete for local model management, download,
-chat, playback and server management on Windows x64. The core application and its
-packaged build have been verified on a real Windows 11 desktop.
+Locano AI Studio v1.2.0 is feature-complete for local model management, runtime
+orchestration, download, chat, playback and server management on Windows x64. The core
+application and its packaged build have been verified on a real Windows 11 desktop.
 
 The optional **Locano Probe** (a native GGML proxy DLL for real-time tensor capture)
 is verified against a compatible llama.cpp runtime and distributed separately through
@@ -270,8 +300,8 @@ a version tag, the GitHub Release contains validated Windows x64 packages and ch
 
 | File | Description |
 | --- | --- |
-| `Locano-1.1.0-Windows-x64-Portable.zip` | Standalone portable package: extract the whole archive to a writable folder and run `LocanoAIStudio.exe`. Keep the `_internal` folder beside the executable. |
-| `Locano-1.1.0-Windows-x64-Installer.exe` | Per-user Inno Setup installer with Start Menu shortcuts, optional desktop shortcut, standard uninstaller and the same application files. |
+| `Locano-1.2.0-Windows-x64-Portable.zip` | Standalone portable package: extract the whole archive to a writable folder and run `LocanoAIStudio.exe`. Keep the `_internal` folder beside the executable. |
+| `Locano-1.2.0-Windows-x64-Installer.exe` | Per-user Inno Setup installer with Start Menu shortcuts, optional desktop shortcut, standard uninstaller and the same application files. |
 | `SHA256SUMS.txt` | SHA-256 checksums for every release package. Verify downloads before running. |
 | `ARTIFACTS.md` | Artifact manifest: files, types, sizes, SHA-256 hashes and package details. |
 
@@ -387,7 +417,10 @@ supported build. Full steps, rollback and compatibility notes are in
 
 ## Getting started
 
-On first launch the **Setup wizard** opens with four steps:
+On launch a frameless startup splash lists the real initialization stages — settings and
+workspace profile, local history database, credential store, interface theme, hardware
+monitor, inference backend probe and workspace pages — and closes as soon as the main
+window has been built. The first launch then opens the **Setup wizard** with four steps:
 
 1. **Welcome** — what the app does and where data is stored.
 2. **Backend** — detects `llama-server.exe` automatically. If none is found, the
@@ -463,7 +496,7 @@ fall back to their defaults individually instead of preventing startup.
 
 | Section | Contents |
 | --- | --- |
-| General | Appearance (theme Dark / Midnight, accent colour, interface scale 80–150%), startup & window (launch at Windows sign-in, start minimized, minimize to tray, close to tray, keep `llama-server` running after quitting, page shown at launch), optional Hugging Face access token (saved/not saved indicator; encrypted with DPAPI) |
+| General | Appearance (theme Graphite (`dark`) / Obsidian (`midnight`), accent colour Cyan default / Teal / Blue / Amber / Rose, interface scale 80–150%), startup & window (launch at Windows sign-in, start minimized, minimize to tray, close to tray, keep `llama-server` running after quitting, page shown at launch), optional Hugging Face access token (saved/not saved indicator; encrypted with DPAPI) |
 | Model folders | Library folders (add/remove; removing never deletes files), download folder, scan model folders when app starts, rescan now |
 | Inference | Backend (llama.cpp), `llama-server.exe` path + validation, host/bind address, port, startup timeout, context size, GPU layers, CPU threads, parallel slots, batch size, micro-batch (ubatch) size, flash attention, extra arguments |
 | Chat | Default system prompt, default preset, Markdown rendering, streaming replies, save conversations on this computer |
@@ -474,6 +507,7 @@ fall back to their defaults individually instead of preventing startup.
 
 | Setting | Default |
 | --- | --- |
+| Theme / accent colour | `dark` (Graphite) / `cyan` (`#22D3EE`) |
 | Host / bind address | `127.0.0.1` (loopback only) |
 | Port | `8080` |
 | Context size | `8192` tokens (allowed range 512–262144) |
@@ -538,7 +572,7 @@ Default data directory: `%APPDATA%\LocalAIStudio` on Windows.
 | `QT_QPA_FONTDIR=C:\Windows\Fonts` | Font folder for accurate glyphs in offscreen rendering. |
 
 The environment variable names are historical identifiers from the package name and
-are intentionally left unchanged in v1.1.0.
+are intentionally left unchanged in v1.2.0.
 
 ## Privacy and local-first architecture
 
@@ -608,7 +642,7 @@ Where to get help: see [`SUPPORT.md`](SUPPORT.md). For security issues, follow
 ## Roadmap
 
 The following items are possible future work, not commitments or shipped features.
-Nothing in this list is available in v1.1.0 unless stated otherwise.
+Nothing in this list is available in v1.2.0 unless stated otherwise.
 
 - **Internal identifier alignment** — update the remaining internal identifiers (the
   Python package `local_ai_studio`, environment variables prefixed `LOCAL_AI_STUDIO_` and
@@ -658,26 +692,26 @@ Neural Studio page.
 | [`native/README.md`](native/README.md) | Locano Probe native DLL architecture and build reference. |
 | [`PROBE_BUILD_AND_RUN.md`](PROBE_BUILD_AND_RUN.md) | Native Probe build and run instructions (development). |
 | [`docs/CI_CD.md`](docs/CI_CD.md) | CI/CD, packaging and release procedure. |
-| [`docs/RELEASE_PREPARATION.md`](docs/RELEASE_PREPARATION.md) | v1.1.0 release preparation checklist. |
+| [`docs/RELEASE_PREPARATION.md`](docs/RELEASE_PREPARATION.md) | v1.2.0 release preparation checklist. |
 
 ## Release download links
 
-Published from a versioned `v*` tag (for example `v1.1.0`) on the
+Published from a versioned `v*` tag (for example `v1.2.0`) on the
 [GitHub Releases](https://github.com/TahaNabavi/locano/releases) page:
 
 | Asset | Description |
 | --- | --- |
-| `Locano-1.1.0-Windows-x64-Portable.zip` | Standalone portable app package (`LocanoAIStudio.exe` + `_internal\`). |
-| `Locano-1.1.0-Windows-x64-Installer.exe` | Per-user Inno Setup installer. |
+| `Locano-1.2.0-Windows-x64-Portable.zip` | Standalone portable app package (`LocanoAIStudio.exe` + `_internal\`). |
+| `Locano-1.2.0-Windows-x64-Installer.exe` | Per-user Inno Setup installer. |
 | `Locano-Probe-Windows-x64.zip` | Optional Locano Probe DLL package (`ggml-base.dll` + manifest + checksums + install instructions). |
 | `Locano-Probe-SHA256.txt` | SHA-256 checksums for the Probe package. |
 | `SHA256SUMS.txt` | SHA-256 checksums for the app packages. |
 
-> **Release status:** these assets are published from a versioned `v*` tag (for example
-> `v1.1.0`) through GitHub Actions. The repository snapshot was prepared before the
-> first tag/release, so none of the above files are downloadable yet. Publishing
-> requires the repository owner to create and push the tag (or dispatch the Release
-> workflow with `publish` enabled). Do not download probe DLLs from unverified sources.
+> **Release status:** these assets are produced from a versioned `v*` tag (for example
+> `v1.2.0`) through GitHub Actions. If a release for the current version is not yet
+> listed on the Releases page, build locally or run from source (see
+> [`packaging\build.ps1`](packaging/build.ps1)). Do not download probe DLLs from
+> unverified sources.
 
 Verify every download against its checksum file before running or installing. No
 prebuilt binaries are committed to the repository; if no release is available yet,
@@ -708,7 +742,7 @@ build locally with [`packaging\build.ps1`](packaging/build.ps1) or run from sour
   claiming GPU use.
 - **Windows-first.** The DPAPI secret store, tray behaviour, startup registry entry and
   packaging target Windows. Core code contains some non-Windows fallbacks, but other
-  platforms are not tested and are not supported for v1.1.0.
+  platforms are not tested and are not supported for v1.2.0.
 - **Non-loopback hosts** are allowed after confirmation, but `llama-server` has no
   built-in authentication; do not expose it to untrusted networks.
 - **Legacy internal identifiers.** The visible Windows app name is Locano AI Studio and
@@ -731,8 +765,9 @@ build locally with [`packaging\build.ps1`](packaging/build.ps1) or run from sour
 .venv\Scripts\python.exe -m pytest -q
 ```
 
-The suite currently contains **359 tests** and passed in full on Windows 11 with
-Python 3.12.10 during repository preparation. It covers:
+The suite currently contains **435 tests** and passes on Windows 11 with Python 3.12.10
+(434 passed, 1 skipped — the optional real `llama-server` integration test when
+`LOCANO_TEST_LLAMA_SERVER` / `LOCANO_TEST_GGUF` are not set). It covers:
 
 - settings validation, per-field fallback, atomic persistence and reset;
 - GGUF header parsing, discovery, duplicate/missing handling, split shards and VRAM
@@ -745,8 +780,14 @@ Python 3.12.10 during repository preparation. It covers:
 - server manager lifecycle, port checks, health checks, startup failure and shutdown;
 - SSE stream parsing, inference request building, chat/playground payloads;
 - conversation and preset persistence in SQLite, DPAPI secret storage;
+- multi-model runtime orchestration, scheduling, budgets and SQLite schema v3 migration;
+- resource monitoring (process-tree attribution, GPU providers, alerts, bounded history),
+  memory estimation and persistence;
+- Neural Studio capability detection, architecture helpers and GGUF inspection;
+- native probe IPC protocol parsing and probe integration state machine;
 - Markdown rendering and sanitisation, chart/CSV helpers, system metrics;
-- `AppContext` lifecycle and a full offscreen UI smoke test of the real application.
+- `AppContext` lifecycle and a full offscreen UI smoke test of the real application
+  (including the startup splash, all pages and theme switching).
 
 ### Verified environment
 
@@ -754,9 +795,12 @@ The application and its packaged build were verified on Windows 11 with Python 3
 PySide6 6.12.1, an NVIDIA GeForce RTX 3050 6 GB Laptop GPU (NVML), llama.cpp
 `llama-server` 1.2.0-dev build 13512 (CUDA) and a Qwen2.5-1.5B-Instruct Q4_K_M GGUF
 model: backend probe, model discovery, real server start/health/GPU offload, streaming
-chat, persisted conversations, metrics and the packaged `LocanoAIStudio.exe` smoke test.
-The current test suite was re-run on the same machine during repository preparation
-(359 passed).
+chat, persisted conversations, metrics, the redesigned interface at 1920×1080,
+1600×900, 1440×900, 1366×768 and 1280×720, and the packaged `LocanoAIStudio.exe` smoke
+test. The v1.2.0 UI was also checked end to end with the real GPU backend for chat,
+playground, performance sampling and overview states (see
+`tools/ui_integration_check.py`). The current test suite was re-run on the same machine
+during release preparation (434 passed, 1 skipped).
 
 ### Developer scripts
 

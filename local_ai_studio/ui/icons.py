@@ -10,8 +10,8 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QRectF, Qt
-from PySide6.QtGui import QColor, QIcon, QImage, QLinearGradient, QPainter, QPixmap
+from PySide6.QtCore import QByteArray, QPointF, QRectF, Qt
+from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtSvg import QSvgRenderer
 
 from ..paths import resource_path
@@ -65,10 +65,20 @@ _ICONS: dict[str, str] = {
     "maximize": '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
     "hash": '<path d="M9 3L7 21M17 3l-2 18M4 9h16M3 15h16"/>',
     "list": '<path d="M8 6h13M8 12h13M8 18h13"/><path d="M3.5 6h.01M3.5 12h.01M3.5 18h.01"/>',
+    "alert-circle": '<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.6h.01"/>',
+    "chip": '<rect x="5" y="5" width="14" height="14" rx="1.5"/><rect x="9" y="9" width="6" height="6" rx="0.8"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/>',
+    "cube": '<path d="M12 2.8l8 4.6v9.2l-8 4.6-8-4.6V7.4z"/><path d="M4 7.4l8 4.6 8-4.6M12 12v9.2"/>',
+    "database": '<ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6c0 1.66 3.58 3 8 3s8-1.34 8-3V6"/><path d="M4 12v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6"/>',
+    "radar": '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><path d="M12 12l6.4-6.4"/><circle cx="12" cy="12" r="1"/>',
+    "scan": '<path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/><path d="M4 12h16"/>',
+    "power": '<path d="M12 3v9"/><path d="M6.6 6.6a8 8 0 1 0 10.8 0"/>',
+    "logs": '<path d="M5 4h14v16H5z"/><path d="M8 8h8M8 12h8M8 16h5"/>',
+    "gauge": '<path d="M4 18a9 9 0 1 1 16 0"/><path d="M12 13l4.5-4.5"/><circle cx="12" cy="14" r="1.6"/>',
+    "cpu2": '<rect x="4" y="4" width="16" height="16" rx="1.5"/><path d="M9 9h6v6H9z"/>',
 }
 
 
-def svg_markup(name: str, color: str, size: int = 18, stroke: float = 1.9) -> str:
+def svg_markup(name: str, color: str, size: int = 18, stroke: float = 1.7) -> str:
     body = _ICONS.get(name, _ICONS["info"])
     return (
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 24 24" '
@@ -107,7 +117,11 @@ def icon_label_color(tone: str = "accent") -> str:
 
 
 def draw_logo(size: int = 64) -> QPixmap:
-    """The in-app logo: rounded accent-gradient tile with a white spark."""
+    """The Locano mark: a precision-cut "L" rune with a signal node on a dark tile.
+
+    Flat, geometric and monochrome-accent — no gradient glow. The mark reads as a
+    control-panel glyph rather than a generic sparkle.
+    """
     scale = 2
     image = QImage(size * scale, size * scale, QImage.Format_ARGB32)
     image.fill(Qt.transparent)
@@ -115,25 +129,53 @@ def draw_logo(size: int = 64) -> QPixmap:
     painter = QPainter(image)
     painter.setRenderHint(QPainter.Antialiasing, True)
     painter.scale(scale, scale)
-    gradient = QLinearGradient(0, 0, size, size)
-    gradient.setColorAt(0.0, QColor(p.accent_hover))
-    gradient.setColorAt(1.0, QColor("#4E63E8"))
+    r = size * 0.20
+    # dark graphite tile with a crisp accent frame
+    painter.setPen(QPen(QColor(p.accent), max(1.0, size * 0.035)))
+    painter.setBrush(QColor(p.input_bg if hasattr(p, "input_bg") else "#07090C"))
+    painter.drawRoundedRect(QRectF(1.5, 1.5, size - 3, size - 3), r, r)
+    # corner registration ticks
+    pen = QPen(QColor(p.accent_border), max(1.0, size * 0.028))
+    painter.setPen(pen)
+    tick = size * 0.16
+    inset = size * 0.16
+    inset_x, inset_y = inset, inset
+    painter.drawLine(QPointF(inset_x, inset_y), QPointF(inset_x + tick, inset_y))
+    painter.drawLine(QPointF(inset_x, inset_y), QPointF(inset_x, inset_y + tick))
+    painter.drawLine(QPointF(size - inset_x - tick, size - inset_y), QPointF(size - inset_x, size - inset_y))
+    painter.drawLine(QPointF(size - inset_x, size - inset_y - tick), QPointF(size - inset_x, size - inset_y))
+    # the "L" rune: vertical stem + angular foot, drawn as precise polygons
+    unit = size / 24.0
+    stem_w = 3.4 * unit
+    x0 = 6.6 * unit
+    top = 5.4 * unit
+    bottom = 18.6 * unit
+    foot_end = 17.4 * unit
+    accent = QColor(p.accent)
     painter.setPen(Qt.NoPen)
-    painter.setBrush(gradient)
-    painter.drawRoundedRect(QRectF(0, 0, size, size), size * 0.26, size * 0.26)
-    # soft highlight
-    highlight = QLinearGradient(0, 0, 0, size)
-    highlight.setColorAt(0.0, QColor(255, 255, 255, 38))
-    highlight.setColorAt(0.5, QColor(255, 255, 255, 0))
-    painter.setBrush(highlight)
-    painter.drawRoundedRect(QRectF(0, 0, size, size), size * 0.26, size * 0.26)
-    body = _ICONS["sparkles"]
-    svg = (
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 24 24" '
-        f'fill="none" stroke="#FFFFFF" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">{body}</svg>'
-    ).encode("utf-8")
-    renderer = QSvgRenderer(QByteArray(svg))
-    renderer.render(painter, QRectF(size * 0.12, size * 0.12, size * 0.76, size * 0.76))
+    painter.setBrush(accent)
+    # stem
+    painter.drawRect(QRectF(x0, top, stem_w, bottom - top))
+    # foot (angled notch cut)
+    foot = QPolygonF([
+        QPointF(x0, bottom - stem_w),
+        QPointF(x0 + stem_w, bottom - stem_w),
+        QPointF(foot_end, bottom - stem_w),
+        QPointF(foot_end - 1.6 * unit, bottom),
+        QPointF(x0, bottom),
+    ])
+    painter.drawPolygon(foot)
+    # signal nodes along the trailing edge
+    painter.setBrush(QColor(p.text))
+    node = 1.25 * unit
+    painter.drawEllipse(QPointF(foot_end - 3.4 * unit, bottom - stem_w - 3.2 * unit), node, node)
+    painter.setBrush(accent)
+    painter.drawEllipse(QPointF(foot_end - 6.6 * unit, bottom - stem_w - 3.2 * unit), node * 0.8, node * 0.8)
+    # vertical telemetry ticks to the right of the stem
+    painter.setPen(QPen(QColor(p.accent_border), max(1.0, size * 0.03)))
+    for i, h in enumerate((3.6, 6.4, 2.4)):
+        y = top + i * 3.6 * unit
+        painter.drawLine(QPointF(13.0 * unit, y), QPointF(13.0 * unit + h * unit, y))
     painter.end()
     result = QPixmap.fromImage(image)
     result.setDevicePixelRatio(float(scale))

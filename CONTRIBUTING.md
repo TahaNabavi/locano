@@ -184,7 +184,7 @@ Key architectural rules:
   dependencies. Never bundle `llama.cpp`, CUDA DLLs, GGUF models or user data, and never
   add publishing to CI or pull-request workflows.
 - **Naming compatibility.** The visible Windows application is **Locano AI Studio** and
-  the packaged executable is `LocanoAIStudio.exe`, but v1.1.0 intentionally keeps the
+  the packaged executable is `LocanoAIStudio.exe`, but v1.2.0 intentionally keeps the
   `local_ai_studio` package, the `%APPDATA%\LocalAIStudio` data directory, the
   `LOCAL_AI_STUDIO_*` environment variables and the startup registry value name for
   compatibility. Do not rename those internal identifiers as part of an unrelated

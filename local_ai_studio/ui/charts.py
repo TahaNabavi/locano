@@ -170,8 +170,10 @@ class LineChart(QWidget):
             painter.setPen(QColor(p.text3))
             fmt = "%H:%M:%S" if self.window_s <= 180 else "%H:%M"
             label = time.strftime(fmt, time.localtime(ts))
+            # Keep the first/last labels inside the widget instead of clipping at the plot edge.
+            lx = x - 2.0 if i == 0 else (x - 66.0 if i == 4 else x - 34.0)
             align = Qt.AlignLeft if i == 0 else (Qt.AlignRight if i == 4 else Qt.AlignHCenter)
-            painter.drawText(QRectF(x - 34, plot.bottom() + 4, 68, 14), align | Qt.AlignVCenter, label)
+            painter.drawText(QRectF(lx, plot.bottom() + 4, 68, 14), align | Qt.AlignVCenter, label)
 
         # clip to plot for series
         painter.save()

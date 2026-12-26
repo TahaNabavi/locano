@@ -843,14 +843,14 @@ class ResourceMonitorPanel(Card):
             unit="%",
             window_s=300.0,
             fixed_max=100.0,
-            min_height=178,
+            min_height=150,
         )
         self.chart_gpu = LineChart(
             "GPU utilization & VRAM · %",
             unit="%",
             window_s=300.0,
             fixed_max=100.0,
-            min_height=178,
+            min_height=150,
         )
         charts.addWidget(self.chart_core, 1)
         charts.addWidget(self.chart_gpu, 1)
@@ -1192,10 +1192,11 @@ class ResourceMonitorPanel(Card):
                 f"CPU {float(temp):.0f} °C ({_source_short(getattr(latest, 'cpu_temp_source', ''))})"
             )
         else:
-            cpu_bits.append("CPU temperature unavailable")
+            cpu_bits.append("CPU temp n/a")
         self.tiles["cpu"].set_value(
             f"{float(getattr(latest, 'cpu_percent', 0.0) or 0.0):.1f} %",
             " · ".join(cpu_bits),
+            tooltip=" · ".join(cpu_bits),
         )
 
         # ---- RAM tile -------------------------------------------------------
@@ -1205,7 +1206,8 @@ class ResourceMonitorPanel(Card):
         if ram_total:
             self.tiles["ram"].set_value(
                 f"{float(getattr(latest, 'ram_percent', 0.0) or 0.0):.1f} %",
-                f"{human_bytes(ram_used)} used · {human_bytes(ram_avail)} available "
+                f"{human_bytes(ram_used)} used · {human_bytes(ram_avail)} free",
+                tooltip=f"{human_bytes(ram_used)} used · {human_bytes(ram_avail)} available "
                 f"of {human_bytes(ram_total)}",
             )
         else:
@@ -1227,13 +1229,14 @@ class ResourceMonitorPanel(Card):
         gpu_label = gpu_name or " · ".join(x for x in (gpu_vendor, gpu_provider) if x) or "detected GPU"
 
         if gpu_avail:
-            gpu_sub = " · ".join(x for x in (gpu_name, gpu_vendor, gpu_provider) if x) or "real GPU sample"
+            gpu_sub = gpu_name or " · ".join(x for x in (gpu_vendor, gpu_provider) if x) or "real GPU sample"
+            gpu_full = " · ".join(x for x in (gpu_name, gpu_vendor, gpu_provider) if x) or "real GPU sample"
             if gpu_util is not None:
-                self.tiles["gpu"].set_value(f"{float(gpu_util):.1f} %", gpu_sub, tone="success")
+                self.tiles["gpu"].set_value(f"{float(gpu_util):.1f} %", gpu_sub, tone="success", tooltip=gpu_full)
             else:
                 self.tiles["gpu"].set_value(
-                    "Not reported", f"{gpu_sub} · driver returned no utilization value.",
-                    tone="neutral",
+                    "Not reported", gpu_sub, tone="neutral",
+                    tooltip=f"{gpu_full} · driver returned no utilization value.",
                 )
             self.gpu_pill.set(f"GPU: {gpu_label}", "success")
             self.gpu_pill.setToolTip(
@@ -1256,7 +1259,9 @@ class ResourceMonitorPanel(Card):
                 )
                 self.tiles["vram"].set_value(
                     human_bytes(vram_used),
-                    f"{pct:.1f} % of {human_bytes(vram_total)} · {human_bytes(vram_avail)} available",
+                    f"{pct:.1f} % of {human_bytes(vram_total)} · {human_bytes(vram_avail)} free",
+                    tooltip=f"{human_bytes(vram_used)} used · {pct:.1f} % of {human_bytes(vram_total)} · "
+                    f"{human_bytes(vram_avail)} available",
                 )
             elif vram_total:
                 self.tiles["vram"].set_value(
@@ -1270,7 +1275,9 @@ class ResourceMonitorPanel(Card):
                 )
 
             if gpu_temp is not None:
-                self.tiles["temp"].set_value(f"{float(gpu_temp):.0f} °C", f"GPU temperature · {gpu_label}")
+                self.tiles["temp"].set_value(
+                    f"{float(gpu_temp):.0f} °C", "GPU temperature", tooltip=f"GPU temperature · {gpu_label}"
+                )
             elif temp is not None:
                 self.tiles["temp"].set_value(
                     f"{float(temp):.0f} °C",
@@ -1283,7 +1290,9 @@ class ResourceMonitorPanel(Card):
                 )
 
             if gpu_power is not None:
-                self.tiles["power"].set_value(f"{float(gpu_power):.1f} W", f"GPU power · {gpu_label}")
+                self.tiles["power"].set_value(
+                    f"{float(gpu_power):.1f} W", "GPU power", tooltip=f"GPU power · {gpu_label}"
+                )
             else:
                 self.tiles["power"].set_value(
                     "Not reported", "Power draw is not exposed by this GPU provider.",

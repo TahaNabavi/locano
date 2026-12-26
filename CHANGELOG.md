@@ -6,9 +6,99 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 > The repository had no commits, tags or previous releases when this changelog was
-> prepared. Version `1.1.0` is the version declared in `pyproject.toml`,
-> `local_ai_studio/__init__.py` and the Windows version resource. The release date is
-> left as **Unreleased** until the owner approves and tags `v1.1.0`.
+> Version `1.2.0` is the version declared in `pyproject.toml`,
+> `local_ai_studio/__init__.py` and the Windows version resource. It was released on
+> 2026-12-26 (tag `v1.2.0`).
+
+## [1.2.0] - 2026-12-26
+
+### Added
+
+- **Multi-Model Runtime** — new Runtime page and `runtime` package for running several
+  local model instances side by side: per-instance processes, reserved ports, health
+  checks, bounded log buffers, saved configuration, queue/scheduler admission (accepted,
+  warning, queued or rejected), priority ordering, bounded retries and idle unload with
+  an active-request guard.
+- **Resource intelligence and smart scheduling** — `ResourceMonitorService` with
+  process-tree attribution, per-process GPU memory where the driver exposes it, alerts
+  with de-duplication, bounded history and buffered persistence; vendor-agnostic GPU
+  provider contract (NVIDIA NVML with `nvidia-smi` fallback and an Unavailable provider);
+  GGUF-metadata memory estimation with pre-launch reports; persistent per-instance
+  budgets, global policies, alert thresholds and scheduler policy dialogs. SQLite schema
+  migrated to version 3.
+- **Startup splash screen** — a frameless HUD panel that reports the real initialization
+  stages (settings, local database, credential store, interface theme, hardware monitor,
+  inference backend probe, workspace pages) with an indeterminate sweep bar and elapsed
+  time. The main window appears only when the window has been built.
+- **Real loading and skeleton states** — shared shimmer blocks, spinners, indeterminate
+  loading bars and loading state panels are used for genuinely asynchronous work: library
+  scans (skeleton list, progress text, inline scanning label), backend validation
+  (overview bar and "Validating…" pill), neural capability probing (skeleton capability
+  tiles until the real probe settles), chart and telemetry tiles, and server
+  start/stop transitions. Failures show inline error text with retry.
+- **New accent choices** — Cyan (default), Teal, Blue, Amber and Rose; previously saved
+  `violet` settings remain valid and render with the cyan accent.
+
+### Changed
+
+- **Complete visual redesign (Dark Cyber-Minimalism / Modern HUD Utility)** — new
+  Graphite (`dark`) and Obsidian (`midnight`) surfaces, electric cyan default accent,
+  hairline borders, compact technical panels, uppercase micro-labels, corner registration
+  marks, controlled 5 px panel / 3 px control radii and a refined HUD icon set with a new
+  "L" rune logo.
+- **Application shell** — rebuilt sidebar with WORKSPACE/SYSTEM grouping, an
+  `EXPERIMENTAL BUILD` tag under Neural Studio, loaded-model card, telemetry summary and
+  version footer; a 40 px top bar with breadcrumb and live SERVER / BACKEND / GPU / VRAM
+  status chips that elide long values; sidebar collapses to an icon rail below 1280 px
+  and the window minimum is now 960×640.
+- **Every page redesigned** — Overview, Models, Chat, Playground, Server, Runtime
+  (resource monitoring, budgets, policies, alerts, history, instance logs), Performance,
+  Settings and Neural Studio all use the new card, tile, table, toolbar and empty-state
+  language; dynamic panels are scroll-safe on short windows.
+- **Neural Studio layout** — capability banner rebuilt as a compact 4-column grid of
+  capability tiles with status pill and probe bar; page and model rail scroll
+  independently; graph and toolbar controls tightened; live metric tiles shortened with
+  full values in tooltips.
+- **Telemetry presentation** — resource-monitoring tiles show concise values with full
+  detail in tooltips; charts use a 150 px minimum height and stay inside plot bounds at
+  narrow widths; performance source selector resized so toolbars fit at 1280 px.
+- **Chat and sidebar responsiveness** — chat history and generation settings collapse
+  to rails when space is tight; collapsed rail controls hide cleanly.
+- **Typography and spacing scales** — 8 consistent font sizes and a 4 px spacing grid in
+  the theme; buttons gained a secondary variant and consistent hover/pressed/disabled
+  states; small stat tiles reflow from 4 to 2 columns below 1150 px.
+- **Documentation and screenshots** refreshed for the v1.2.0 interface, release
+  preparation checklist, installation guide and release-note template references.
+
+### Fixed
+
+- Neural Studio table and note overlapping after layout changes; hidden-page artifacts
+  and clipped controls at smaller window sizes.
+- Horizontal overflow in Settings → Inference at 1366×768 and 1280×720 (backend path,
+  source selector and GPU pill); GPU values now elide with full tooltips.
+- Runtime page and resource-monitoring panel clipping at 1600×900 and shorter heights.
+- Models page duplicate scan triggers and stale details scroll position when selecting
+  another model.
+- Chart x-axis first/last timestamp labels clipping outside the plot rectangle.
+- Sidebar brand title and subtitle truncation at the default width.
+- An invalid `palette(mid)` stylesheet reference on the Overview page.
+
+### Security
+
+- Hugging Face tokens are encrypted with Windows DPAPI (current-user scope), never
+  written to settings, logs or the database, and the secret store fails closed if it
+  cannot be decrypted.
+- The inference server binds to `127.0.0.1` by default; non-loopback hosts require
+  confirmation and show a warning, since `llama-server` has no built-in authentication.
+- Only the selected backend executable is launched, with arguments built from validated
+  settings and `--help`-probed flags; conflicting or unsupported extra arguments are
+  rejected before launch.
+- Download paths are validated against traversal, destinations must stay inside the
+  download folder, and files are verified before being added to the library.
+- Rendered Markdown escapes raw HTML, neutralises unsafe link schemes and never fetches
+  remote images.
+- Log output passes through a redaction filter that masks Bearer tokens, Hugging Face
+  tokens and API-key-like strings.
 
 ## [1.1.0] - Unreleased
 
@@ -103,4 +193,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Log output passes through a redaction filter that masks Bearer tokens, Hugging Face
   tokens and API-key-like strings.
 
+[1.2.0]: https://github.com/TahaNabavi/locano/releases/tag/v1.2.0
 [1.1.0]: https://github.com/TahaNabavi/locano/releases/tag/v1.1.0

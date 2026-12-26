@@ -86,10 +86,17 @@ def _wait_until(app: Any, predicate: Any, timeout: float) -> bool:
     return bool(predicate())
 
 
-def create_context(app: Any, *, sync_autostart_registry: bool = True) -> tuple[Any, Any, Any, Any]:
+def create_context(
+    app: Any,
+    *,
+    sync_autostart_registry: bool = True,
+    progress: Any = None,
+) -> tuple[Any, Any, Any, Any]:
     """Open storage, logging, services and monitoring; returns (store, ctx, db, secrets).
 
     Shared by the real entry point and the end-to-end verification scripts.
+    ``progress`` (optional) is called as ``progress(stage_key, detail)`` at the
+    real start of each initialization step so the splash reflects actual work.
     Raises on storage errors so the caller can show a fatal message box.
     """
     from .config.store import SettingsStore
@@ -99,17 +106,29 @@ def create_context(app: Any, *, sync_autostart_registry: bool = True) -> tuple[A
     from .data.secrets import SecretStore
     from .ui.theme import make_stylesheet, set_active_theme
 
+    def step(key: str, detail: str = "") -> None:
+        if progress is not None:
+            try:
+                progress(key, detail)
+            except Exception:
+                log.debug("Progress callback failed", exc_info=True)
+
+    step("settings", "Loading settings and workspace profile")
     setup_logging("INFO")
     store = SettingsStore()
     store.load()
     set_log_level(store.settings.advanced.log_level)
     for warning in store.load_warnings:
         log.warning("Settings: %s", warning)
+
+    step("database", "Opening local SQLite history database")
     db = Database()
+    step("secrets", "Opening encrypted credential store")
     secrets = SecretStore()
     ctx = AppContext(store, db, secrets, parent=app)
 
     # Theme before any window is created so the wizard and main window share it.
+    step("theme", "Applying interface theme")
     try:
         appearance = store.settings.general.appearance
         set_active_theme(appearance.theme, appearance.accent)
@@ -120,12 +139,14 @@ def create_context(app: Any, *, sync_autostart_registry: bool = True) -> tuple[A
     if sync_autostart_registry:
         _sync_autostart(store.settings)
 
+    step("monitor", "Starting hardware telemetry monitor")
     try:
         ctx.monitor.start(emit_initial=True)
     except Exception:
         log.exception("Could not start the system monitor")
 
     # Detect llama-server early (uses cache when available, otherwise probes in background).
+    step("backend", "Probing llama-server capabilities")
     try:
         ctx.probe_backend(None, force=False)
     except Exception:
@@ -152,6 +173,33 @@ def _run_smoke(app: Any, ctx: Any, window: Any, out_dir: str) -> int:
         window.resize(1400, 900)
         window.show()
         _pump(app, 0.4)
+
+        # Startup loading screen, rendered with real stage names in an in-progress state.
+        try:
+            from .ui.splash import SplashScreen
+
+            splash = SplashScreen()
+            for stage_key, stage_detail in (
+                ("settings", "Loading settings and workspace profile"),
+                ("database", "Opening local SQLite history database"),
+                ("secrets", "Opening encrypted credential store"),
+                ("theme", "Applying interface theme"),
+                ("monitor", "Starting hardware telemetry monitor"),
+                ("backend", "Probing llama-server capabilities"),
+            ):
+                splash.begin(stage_key, stage_detail)
+            splash.show()
+            splash.center()
+            _pump(app, 0.2)
+            if out is not None:
+                pix = splash.grab()
+                pix.save(str(out / "page-splash.png"))
+                notes.append(f"page splash: {pix.width()}x{pix.height()} rendered")
+            splash.close()
+            splash.deleteLater()
+            _pump(app, 0.1)
+        except Exception:
+            failures.append(f"splash: {traceback.format_exc()}")
 
         # Backend validation and library scan run on worker threads.
         if not ctx.backend_checking and ctx.capabilities is None:
@@ -225,7 +273,7 @@ def _run_smoke(app: Any, ctx: Any, window: Any, out_dir: str) -> int:
             original = ctx.settings.general.appearance
             saved_theme, saved_accent = original.theme, original.accent
             other_theme = "midnight" if saved_theme == "dark" else "dark"
-            other_accent = "teal" if saved_accent != "teal" else "violet"
+            other_accent = "teal" if saved_accent != "teal" else "cyan"
             window.navigate("overview")
             ok, err = ctx.update_settings(
                 lambda s: (
@@ -324,12 +372,43 @@ def main(argv: list[str] | None = None) -> int:
     except Exception:
         log.exception("Could not build the application icon")
 
+    # ---- startup loading screen (driven by real initialization stages) ---------------
+    splash = None
+    if not args.smoke_test and not args.minimized:
+        try:
+            from PySide6.QtCore import QEventLoop
+            from .ui.splash import SplashScreen
+
+            splash = SplashScreen()
+            splash.begin("settings")
+            splash.show()
+            app.processEvents(QEventLoop.ExcludeUserInputEvents)
+        except Exception:
+            log.exception("Could not show the startup screen")
+            splash = None
+
+    def _on_stage(key: str, detail: str = "") -> None:
+        if splash is None:
+            return
+        try:
+            from PySide6.QtCore import QEventLoop
+
+            splash.begin(key, detail)
+            app.processEvents(QEventLoop.ExcludeUserInputEvents)
+        except Exception:
+            log.debug("Splash update failed", exc_info=True)
+
     try:
         store, ctx, db, _secrets = create_context(
-            app, sync_autostart_registry=not args.smoke_test
+            app, sync_autostart_registry=not args.smoke_test, progress=_on_stage
         )
     except Exception as exc:
         log.exception("Could not initialise application storage")
+        if splash is not None:
+            splash.fail("settings" if not splash.isVisible() else "window", "Startup failed")
+            app.processEvents()
+            splash.close()
+            splash = None
         if not args.smoke_test:
             box = QMessageBox(QMessageBox.Critical, APP_NAME, f"{APP_NAME} could not start:\n\n{exc}")
             box.setDetailedText(traceback.format_exc())
@@ -338,12 +417,18 @@ def main(argv: list[str] | None = None) -> int:
             _print_line(f"SMOKE_FAIL storage: {exc}\n{traceback.format_exc()}")
         return 1
 
+    if splash is not None and getattr(ctx, "backend_checking", False):
+        splash.set_note("backend", "BACKGROUND")
+
     start_minimized = bool(args.minimized or store.settings.general.startup.start_minimized)
 
     # ---- first-run wizard --------------------------------------------------------------
     if not args.smoke_test and not store.settings.general.first_run_complete:
         from .ui.wizard import FirstRunWizard
 
+        if splash is not None:
+            splash.close()
+            splash = None
         wizard = FirstRunWizard(ctx)
         ctx.theme_changed.connect(wizard.on_theme_changed)
         try:
@@ -362,10 +447,14 @@ def main(argv: list[str] | None = None) -> int:
 
     from .ui.main_window import MainWindow
 
+    _on_stage("window", "Building workspace pages")
     try:
         window = MainWindow(ctx, start_minimized=start_minimized)
     except Exception as exc:
         log.exception("Could not create the main window")
+        if splash is not None:
+            splash.close()
+            splash = None
         if not args.smoke_test:
             QMessageBox.critical(None, APP_NAME, f"{APP_NAME} could not open its window:\n\n{exc}")
         else:
@@ -373,6 +462,14 @@ def main(argv: list[str] | None = None) -> int:
         ctx.shutdown()
         _close_storage(db)
         return 1
+    if splash is not None:
+        try:
+            splash.finish_all()
+            app.processEvents()
+        except Exception:
+            pass
+        splash.close()
+        splash = None
 
     if args.smoke_test:
         return _run_smoke(app, ctx, window, args.smoke_out)

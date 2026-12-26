@@ -5,17 +5,20 @@ from __future__ import annotations
 import time
 from typing import Any, Callable
 
-from PySide6.QtCore import QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter, QPalette
+import math
+import re
+
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractButton, QComboBox, QDoubleSpinBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
     QPlainTextEdit, QProgressBar, QPushButton, QSizePolicy, QSlider, QSpinBox,
-    QVBoxLayout, QWidget,
+    QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from ..data.types import GenerationParams, Preset
 from .icons import icon, icon_label_color, pixmap
-from .theme import active_palette
+from .theme import active_palette, blend
 
 # ---------------------------------------------------------------------------
 # Generic helpers
@@ -286,7 +289,7 @@ class IconBadge(QLabel):
 
 
 class Card(QFrame):
-    """Elevated rounded card with an optional header (icon, title, subtitle, actions)."""
+    """HUD panel: hairline border, optional header and painted corner registration ticks."""
 
     def __init__(
         self,
@@ -295,12 +298,13 @@ class Card(QFrame):
         icon_name: str | None = None,
         tone: str = "",
         *,
-        margins: tuple[int, int, int, int] = (18, 16, 18, 18),
-        spacing: int = 10,
+        margins: tuple[int, int, int, int] = (16, 13, 16, 14),
+        spacing: int = 9,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("Card")
+        self._tone = tone
         if tone:
             self.setProperty("tone", tone)
         root = QVBoxLayout(self)
@@ -314,9 +318,9 @@ class Card(QFrame):
             self._header = QWidget()
             header_layout = QHBoxLayout(self._header)
             header_layout.setContentsMargins(0, 0, 0, 0)
-            header_layout.setSpacing(10)
+            header_layout.setSpacing(9)
             if icon_name:
-                badge = IconBadge(icon_name, "accent", 30, 16)
+                badge = IconBadge(icon_name, "accent", 26, 14)
                 header_layout.addWidget(badge, 0, Qt.AlignTop)
             text_col = QVBoxLayout()
             text_col.setContentsMargins(0, 0, 0, 0)
@@ -339,6 +343,29 @@ class Card(QFrame):
         self.body.setSpacing(spacing)
         root.addLayout(self.body, 1)
 
+    def paintEvent(self, event: Any) -> None:
+        super().paintEvent(event)
+        p = active_palette()
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, False)
+        tone = self._tone or ""
+        tick = {
+            "accent": p.accent, "info": p.info, "warning": p.warning,
+            "error": p.danger, "danger": p.danger, "success": p.success,
+        }.get(tone, p.accent)
+        # top-left accent tick
+        pen = QPen(QColor(tick), 1)
+        painter.setPen(pen)
+        painter.drawLine(10, 0, 30, 0)
+        # corner registration marks (top-right & bottom-left)
+        painter.setPen(QPen(QColor(p.border), 1))
+        w, h = self.width(), self.height()
+        painter.drawLine(w - 5, 1, w - 1, 1)
+        painter.drawLine(w - 1, 1, w - 1, 5)
+        painter.drawLine(1, h - 5, 1, h - 1)
+        painter.drawLine(1, h - 1, 5, h - 1)
+        painter.end()
+
     def add_action(self, widget: QWidget) -> None:
         if self.header_actions is not None:
             self.header_actions.addWidget(widget)
@@ -354,34 +381,59 @@ class Card(QFrame):
 
 
 class StatTile(Card):
-    """Compact metric card: tinted icon, caption, large value and sub-line."""
+    """Compact telemetry tile: micro-label, live value with skeleton loading state, sub-line."""
 
     def __init__(self, icon_name: str, label: str, tone: str = "accent", parent: QWidget | None = None) -> None:
-        super().__init__(margins=(16, 13, 16, 13), spacing=5, parent=parent)
+        super().__init__(margins=(14, 10, 14, 12), spacing=4, parent=parent)
         self._tone = tone
+        self.setProperty("tone", "")
         top = QHBoxLayout()
         top.setContentsMargins(0, 0, 0, 0)
         top.setSpacing(8)
-        self.badge = IconBadge(icon_name, tone, 28, 15)
-        top.addWidget(self.badge)
-        self._label = QLabel(label)
+        self._label = QLabel(label.upper())
         self._label.setObjectName("StatLabel")
         top.addWidget(self._label, 1)
+        self.badge = IconBadge(icon_name, tone, 22, 13)
+        top.addWidget(self.badge, 0, Qt.AlignRight)
         self.body.addLayout(top)
+        self._value_stack = QStackedWidget()
+        self._value_stack.setFixedHeight(30)
+        self._value_stack.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.value_label = QLabel("—")
         self.value_label.setObjectName("StatValue")
+        self.value_label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         self.value_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        self.body.addWidget(self.value_label)
+        self._value_stack.addWidget(self.value_label)
+        self._skeleton = ShimmerBlock(height=20)
+        sk_wrap = QWidget()
+        sk_lay = QHBoxLayout(sk_wrap)
+        sk_lay.setContentsMargins(0, 3, 0, 3)
+        sk_lay.addWidget(self._skeleton, 1)
+        self._value_stack.addWidget(sk_wrap)
+        self.body.addWidget(self._value_stack)
         self.sub_label = QLabel("")
         self.sub_label.setObjectName("StatSub")
         self.sub_label.setWordWrap(True)
         self.body.addWidget(self.sub_label)
-        self.setMinimumHeight(98)
+        self.setMinimumHeight(96)
+        self._loading = False
 
-    def set_value(self, value: str, sub: str = "", tone: str | None = None) -> None:
+    def set_loading(self, loading: bool = True, sub: str = "Waiting for first sample…") -> None:
+        self._loading = loading
+        self._value_stack.setCurrentIndex(1 if loading else 0)
+        if loading:
+            self.sub_label.setText(sub)
+            self.sub_label.show()
+
+    def set_value(self, value: str, sub: str = "", tone: str | None = None, tooltip: str = "") -> None:
+        if self._loading:
+            self._loading = False
+            self._value_stack.setCurrentIndex(0)
         self.value_label.setText(value)
         self.sub_label.setText(sub)
         self.sub_label.setVisible(bool(sub))
+        if tooltip:
+            self.setToolTip(tooltip)
         if tone is not None and tone != self._tone:
             self._tone = tone
             self.badge.set_tone(tone)
@@ -410,14 +462,32 @@ class ListRow(QFrame):
 
 
 class PageHeader(QWidget):
-    def __init__(self, title: str, subtitle: str = "", parent: QWidget | None = None) -> None:
+    """HUD page header: eyebrow, display title, subtitle, actions and an accent rule."""
+
+    def __init__(
+        self, title: str, subtitle: str = "", parent: QWidget | None = None, *, eyebrow: str | None = None,
+    ) -> None:
         super().__init__(parent)
-        row = QHBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(8)
+        row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(12)
         col = QVBoxLayout()
         col.setContentsMargins(0, 0, 0, 0)
-        col.setSpacing(3)
+        col.setSpacing(2)
+        eyebrow_row = QHBoxLayout()
+        eyebrow_row.setContentsMargins(0, 0, 0, 0)
+        eyebrow_row.setSpacing(8)
+        tick = QFrame()
+        tick.setObjectName("AccentRule")
+        tick.setFixedSize(22, 2)
+        eyebrow_row.addWidget(tick, 0, Qt.AlignVCenter)
+        self.eyebrow_label = QLabel(eyebrow or f"LOCANO // {title.upper()}")
+        self.eyebrow_label.setObjectName("PageOverline")
+        eyebrow_row.addWidget(self.eyebrow_label, 1)
+        col.addLayout(eyebrow_row)
         self.title_label = QLabel(title)
         self.title_label.setObjectName("PageTitle")
         col.addWidget(self.title_label)
@@ -430,6 +500,19 @@ class PageHeader(QWidget):
         self.actions = QHBoxLayout()
         self.actions.setSpacing(8)
         row.addLayout(self.actions)
+        outer.addLayout(row)
+        rule = QHBoxLayout()
+        rule.setContentsMargins(0, 0, 0, 0)
+        rule.setSpacing(0)
+        head = QFrame()
+        head.setObjectName("HeaderRuleAccent")
+        head.setFixedSize(54, 1)
+        rule.addWidget(head)
+        tail = QFrame()
+        tail.setObjectName("HeaderRule")
+        tail.setFixedHeight(1)
+        rule.addWidget(tail, 1)
+        outer.addLayout(rule)
 
     def add_action(self, widget: QWidget) -> None:
         self.actions.addWidget(widget, 0, Qt.AlignVCenter)
@@ -437,6 +520,9 @@ class PageHeader(QWidget):
     def set_subtitle(self, text: str) -> None:
         self.subtitle_label.setText(text)
         self.subtitle_label.setVisible(bool(text))
+
+    def set_eyebrow(self, text: str) -> None:
+        self.eyebrow_label.setText(text)
 
 
 class Pill(QLabel):
@@ -532,14 +618,19 @@ class EmptyState(QWidget):
         action_text: str = "",
         *,
         tone: str = "neutral",
+        compact: bool = False,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(24, 28, 24, 28)
-        outer.setSpacing(10)
+        if compact:
+            outer.setContentsMargins(16, 10, 16, 10)
+            outer.setSpacing(5)
+        else:
+            outer.setContentsMargins(24, 28, 24, 28)
+            outer.setSpacing(10)
         outer.addStretch(1)
-        badge = IconBadge(icon_name, tone, 56, 28)
+        badge = IconBadge(icon_name, tone, 32 if compact else 56, 16 if compact else 28)
         outer.addWidget(badge, 0, Qt.AlignHCenter)
         self.title_label = QLabel(title)
         self.title_label.setObjectName("EmptyTitle")
@@ -1019,13 +1110,203 @@ class ParamsPanel(QWidget):
         self.params_changed.emit(self.params())
 
 
-class LoadingBar(QProgressBar):
+class ShimmerBlock(QWidget):
+    """Skeleton placeholder with a soft travelling highlight (for unknown-length waits)."""
+
+    def __init__(self, height: int = 12, width: int | None = None, *, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._radius = 2.0
+        self._phase = 0.0
+        self.setFixedHeight(height)
+        if width is not None:
+            self.setFixedWidth(width)
+            self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        else:
+            self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self._timer = QTimer(self)
+        self._timer.setInterval(45)
+        self._timer.timeout.connect(self._tick)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+
+    def _tick(self) -> None:
+        self._phase = (self._phase + 0.04) % 1.0
+        self.update()
+
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        self._timer.start()
+
+    def hideEvent(self, event: Any) -> None:
+        super().hideEvent(event)
+        self._timer.stop()
+
+    def paintEvent(self, event: Any) -> None:
+        p = active_palette()
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        rect = QRectF(self.rect())
+        base = QColor(p.elevated)
+        hi = QColor(blend(p.elevated, p.accent, 0.28))
+        grad = QLinearGradient(rect.left(), 0, rect.right() + 1, 0)
+        span = 0.36
+        center = -span + self._phase * (1.0 + 2 * span)
+        stops = [(0.0, base), (center - span, base), (center, hi), (center + span, base), (1.0, base)]
+        for pos, color in stops:
+            grad.setColorAt(max(0.0, min(1.0, pos)), color)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(grad)
+        painter.drawRoundedRect(rect, self._radius, self._radius)
+        painter.end()
+
+
+class Spinner(QWidget):
+    """Small rotating arc used for inline actions and headers."""
+
+    def __init__(self, size: int = 16, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._size = size
+        self._angle = 0
+        self.setFixedSize(size, size)
+        self._timer = QTimer(self)
+        self._timer.setInterval(40)
+        self._timer.timeout.connect(self._tick)
+
+    def _tick(self) -> None:
+        self._angle = (self._angle + 24) % 360
+        self.update()
+
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        self._timer.start()
+
+    def hideEvent(self, event: Any) -> None:
+        super().hideEvent(event)
+        self._timer.stop()
+
+    def paintEvent(self, event: Any) -> None:
+        p = active_palette()
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        pen = QPen(QColor(blend(p.elevated2, p.accent, 0.25)), max(1.5, self._size / 12))
+        pen.setCapStyle(Qt.RoundCap)
+        painter.setPen(pen)
+        m = pen.widthF() + 1.0
+        rect = QRectF(m, m, self._size - 2 * m, self._size - 2 * m)
+        painter.drawArc(rect, -self._angle * 16, 250 * 16)
+        accent_pen = QPen(QColor(p.accent), pen.widthF())
+        accent_pen.setCapStyle(Qt.RoundCap)
+        painter.setPen(accent_pen)
+        painter.drawArc(rect, (-self._angle + 250) * 16, 60 * 16)
+        painter.end()
+
+
+class LoadingBar(QWidget):
+    """Thin indeterminate progress sweep shown while real background work runs."""
+
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setRange(0, 0)
-        self.setTextVisible(False)
-        self.setFixedHeight(4)
+        self._phase = 0.0
+        self.setFixedHeight(2)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self._timer = QTimer(self)
+        self._timer.setInterval(33)
+        self._timer.timeout.connect(self._tick)
         self.hide()
+
+    # Compatibility with the previous QProgressBar-based API (always indeterminate).
+    def setRange(self, _minimum: int, _maximum: int) -> None:  # noqa: N802
+        pass
+
+    def setTextVisible(self, _visible: bool) -> None:  # noqa: N802
+        pass
+
+    def _tick(self) -> None:
+        self._phase = (self._phase + 0.028) % 1.0
+        self.update()
+
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        self._timer.start()
+
+    def hideEvent(self, event: Any) -> None:
+        super().hideEvent(event)
+        self._timer.stop()
+
+    def paintEvent(self, event: Any) -> None:
+        p = active_palette()
+        painter = QPainter(self)
+        w = max(1, self.width())
+        painter.fillRect(self.rect(), QColor(p.border_soft))
+        seg = max(48.0, w * 0.24)
+        x = -seg + self._phase * (w + seg)
+        grad = QLinearGradient(x, 0, x + seg, 0)
+        grad.setColorAt(0.0, QColor(0, 0, 0, 0))
+        grad.setColorAt(0.5, QColor(p.accent))
+        grad.setColorAt(1.0, QColor(0, 0, 0, 0))
+        painter.fillRect(QRectF(x, 0, seg, self.height()), grad)
+        painter.end()
+
+
+class LoadingState(QWidget):
+    """Inline loading block for a section that is still acquiring real data.
+
+    ``mode="skeleton"`` shows placeholder rows matching the content layout;
+    ``mode="bar"`` shows a spinner, status text and an indeterminate sweep.
+    """
+
+    def __init__(
+        self,
+        title: str = "Loading…",
+        detail: str = "",
+        *,
+        mode: str = "skeleton",
+        rows: int = 3,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("LoadingPanel")
+        self._mode = mode
+        root = QVBoxLayout(self)
+        root.setContentsMargins(14, 12, 14, 13)
+        root.setSpacing(8)
+        head = QHBoxLayout()
+        head.setContentsMargins(0, 0, 0, 0)
+        head.setSpacing(8)
+        self.spinner = Spinner(15)
+        head.addWidget(self.spinner)
+        self.title_label = QLabel(title)
+        self.title_label.setObjectName("LoadingTitle")
+        head.addWidget(self.title_label)
+        self.detail_label = QLabel(detail)
+        self.detail_label.setObjectName("LoadingDetail")
+        self.detail_label.setWordWrap(True)
+        head.addWidget(self.detail_label, 1)
+        root.addLayout(head)
+        self.bar = LoadingBar()
+        if mode == "bar":
+            self.bar.show()
+            root.addWidget(self.bar)
+        else:
+            widths = (0.92, 0.74, 0.58, 0.66)
+            for index in range(max(1, rows)):
+                holder = QWidget()
+                hl = QHBoxLayout(holder)
+                hl.setContentsMargins(0, 0, 0, 0)
+                hl.setSpacing(8)
+                lead = ShimmerBlock(height=16, width=16)
+                hl.addWidget(lead)
+                fill = ShimmerBlock(height=12)
+                stretch = int(max(4, widths[(index + 1) % len(widths)] * 10))
+                hl.addWidget(fill, stretch)
+                hl.addStretch(10 - stretch)
+                root.addWidget(holder)
+
+    def set_title(self, text: str) -> None:
+        self.title_label.setText(text)
+
+    def set_detail(self, text: str) -> None:
+        self.detail_label.setText(text)
 
 
 class ComposerEdit(QPlainTextEdit):
