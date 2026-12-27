@@ -9,8 +9,8 @@ through GitHub; there is no paid support, SLA or private help desk.
 
 ## Before asking for help
 
-Most problems are covered by the [Troubleshooting section](README.md#troubleshooting) of
-the README. A quick checklist:
+Most problems are covered by the [Troubleshooting guide](docs/TROUBLESHOOTING.md).
+A quick checklist:
 
 - **Run from source or from a release bundle?** Confirm which one and the version
   (`python -m local_ai_studio --version` or `LocanoAIStudio.exe --version`). In v1.2.0
@@ -84,7 +84,7 @@ Use the [feature request template](https://github.com/TahaNabavi/locano/issues/n
 Explain the problem you are trying to solve, your proposed solution, which existing
 features or pages it relates to, and any alternatives you considered. Feature requests
 are discussed on GitHub before implementation; please check the
-[roadmap](README.md#roadmap) and existing issues first. Large features, new
+[roadmap](docs/PROJECT_STATUS.md#roadmap) and existing issues first. Large features, new
 dependencies, additional inference backends and visible UI redesigns should be agreed
 in an issue before a pull request is opened.
 
@@ -95,8 +95,8 @@ be accepted.
 ## Questions and troubleshooting
 
 If you are not sure whether something is a bug, look at the
-[README troubleshooting table](README.md#troubleshooting) and the
-[known limitations](README.md#limitations-and-notes) first. The most common causes are:
+[troubleshooting guide](docs/TROUBLESHOOTING.md) and the
+[known limitations](docs/LIMITATIONS.md) first. The most common causes are:
 
 | Symptom | First thing to check |
 | --- | --- |
@@ -124,7 +124,13 @@ If none of that helps, open a bug report or a question issue with the details ab
 
 ## Related documents
 
-- [README.md](README.md) — features, installation, configuration, troubleshooting
+- [README.md](README.md) — project overview and documentation index
+- [docs/INSTALLATION.md](docs/INSTALLATION.md) — end-user installation guide
+- [docs/USAGE.md](docs/USAGE.md) — setup, first model and command-line options
+- [docs/CONFIGURATION.md](docs/CONFIGURATION.md) — settings, defaults and data locations
+- [docs/FEATURES.md](docs/FEATURES.md) — full feature overview
+- [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) — common problems and fixes
+- [docs/LIMITATIONS.md](docs/LIMITATIONS.md) — known limitations and notes
 - [CONTRIBUTING.md](CONTRIBUTING.md) — development setup, conventions, pull requests
 - [SECURITY.md](SECURITY.md) — vulnerability reporting and sensitive data handling
 - [CHANGELOG.md](CHANGELOG.md) — release history
